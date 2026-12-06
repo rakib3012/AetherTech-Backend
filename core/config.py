@@ -62,6 +62,10 @@ class Settings(BaseSettings):
     IMAGE_TARGET_SIZE: int = 1000
     IMAGE_WEBP_QUALITY: int = 82
 
+    NEW_ARRIVALS_DAYS: int = 30
+    BEST_SELLING_WINDOW_DAYS: int = 30
+    BEST_SELLING_COUNT: int = 12
+
     @property
     def async_database_url(self) -> str:
         """Return an asyncpg-compatible database URL (or sqlite+aiosqlite for tests)."""

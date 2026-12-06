@@ -7,6 +7,7 @@ from models.audit_log import AuditLog
 from models.base import Base
 from models.brand import Brand
 from models.category import Category
+from models.collection import Collection, CollectionProduct
 from models.customer_session import CustomerSession
 from models.permission import Permission
 from models.product import Product
@@ -24,6 +25,8 @@ __all__ = [
     "Base",
     "Brand",
     "Category",
+    "Collection",
+    "CollectionProduct",
     "CustomerSession",
     "Permission",
     "Product",
