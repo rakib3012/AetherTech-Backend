@@ -94,3 +94,20 @@ def require_permission(
         return principal
 
     return _dependency
+
+
+def require_any_permission(
+    *permissions: str,
+) -> Callable[[AdminSessionContext], AdminSessionContext]:
+    """Build a FastAPI dependency enforcing that the admin holds any listed permission."""
+    allowed = frozenset(permissions)
+
+    def _dependency(
+        principal: Annotated[AdminSessionContext, Depends(get_current_admin)],
+    ) -> AdminSessionContext:
+        if not (allowed & principal.permissions):
+            joined = ", ".join(permissions)
+            raise PermissionDeniedError(f"Missing required permission (one of: {joined})")
+        return principal
+
+    return _dependency
