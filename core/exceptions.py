@@ -73,6 +73,25 @@ class RateLimitError(AppError):
     code = "rate_limit_exceeded"
 
 
+class StorageError(AppError):
+    """Raised when object storage is unconfigured or fails."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    code = "storage_error"
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        status_code: int | None = None,
+        code: str | None = None,
+        field_errors: dict[str, str] | None = None,
+    ) -> None:
+        super().__init__(detail, code=code, field_errors=field_errors)
+        if status_code is not None:
+            self.status_code = status_code
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register domain exception handlers without leaking internal traces."""
 

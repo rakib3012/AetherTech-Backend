@@ -52,6 +52,16 @@ class Settings(BaseSettings):
 
     SEED_ON_STARTUP: bool = True
 
+    STORAGE_ENDPOINT_URL: str = ""
+    STORAGE_REGION: str = "auto"
+    STORAGE_BUCKET: str = ""
+    STORAGE_ACCESS_KEY_ID: str = ""
+    STORAGE_SECRET_ACCESS_KEY: str = ""
+    STORAGE_PUBLIC_BASE_URL: str = ""
+    IMAGE_MAX_BYTES: int = 5_242_880
+    IMAGE_TARGET_SIZE: int = 1000
+    IMAGE_WEBP_QUALITY: int = 82
+
     @property
     def async_database_url(self) -> str:
         """Return an asyncpg-compatible database URL (or sqlite+aiosqlite for tests)."""

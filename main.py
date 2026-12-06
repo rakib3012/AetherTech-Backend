@@ -2,9 +2,11 @@
 
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 
 from api.v1.api import api_router
 from core.config import get_settings
@@ -45,6 +47,10 @@ def create_app() -> FastAPI:
     )
 
     register_exception_handlers(application)
+    if settings.APP_ENV == "local":
+        media_dir = Path(__file__).resolve().parent / "media"
+        media_dir.mkdir(parents=True, exist_ok=True)
+        application.mount("/media", StaticFiles(directory=str(media_dir)), name="media")
     application.include_router(api_router, prefix="/api/v1")
 
     @application.get("/health", response_model=HealthResponse, tags=["Health"])
