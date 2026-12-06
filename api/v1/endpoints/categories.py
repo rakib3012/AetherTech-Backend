@@ -2,12 +2,13 @@
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.database import get_db
+from schemas.attribute import AttributeDefResponse
 from schemas.category import CategoryResponse, CategoryTreeNodeResponse
-from services import category_service
+from services import attribute_service, category_service
 
 router = APIRouter(prefix="/categories", tags=["Categories"])
 
@@ -28,3 +29,18 @@ async def get_public_category(
     """Return an active category by its URL slug."""
     category = await category_service.get_public_category_by_slug(db, slug=slug)
     return CategoryResponse.model_validate(category)
+
+
+@router.get("/{slug}/attributes", response_model=list[AttributeDefResponse])
+async def list_public_category_attributes(
+    slug: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    is_filterable: Annotated[bool | None, Query()] = None,
+) -> list[AttributeDefResponse]:
+    """Return the attribute schema for an active category by its URL slug."""
+    items = await attribute_service.list_public_category_attributes(
+        db,
+        category_slug=slug,
+        is_filterable=is_filterable,
+    )
+    return [AttributeDefResponse.model_validate(item) for item in items]
