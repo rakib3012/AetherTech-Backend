@@ -9,6 +9,9 @@ from models.brand import Brand
 from models.category import Category
 from models.customer_session import CustomerSession
 from models.permission import Permission
+from models.product import Product
+from models.product_image import ProductImage
+from models.product_variant import ProductVariant
 from models.role_permission import RolePermission
 from models.roles import Role
 from models.user import User
@@ -23,6 +26,9 @@ __all__ = [
     "Category",
     "CustomerSession",
     "Permission",
+    "Product",
+    "ProductImage",
+    "ProductVariant",
     "Role",
     "RolePermission",
     "User",
