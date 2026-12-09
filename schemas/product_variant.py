@@ -55,7 +55,9 @@ class ProductVariantCreateRequest(BaseModel):
 
 
 class ProductVariantUpdateRequest(BaseModel):
-    """Partial update product variant payload."""
+    """Partial update product variant payload (direct stock mutations are forbidden)."""
+
+    model_config = ConfigDict(extra="forbid")
 
     sku: str | None = Field(default=None, min_length=1, max_length=80)
     options: dict[str, str] | None = None
@@ -65,7 +67,6 @@ class ProductVariantUpdateRequest(BaseModel):
         max_digits=12,
         decimal_places=2,
     )
-    stock: int | None = Field(default=None, ge=0)
     track_stock: bool | None = None
     low_stock_alert: int | None = Field(default=None, ge=0)
     unit_cost: Decimal | None = Field(

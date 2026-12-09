@@ -8,7 +8,13 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.config import Settings
-from core.constants import ROLE_SUPER_ADMIN
+from core.constants import (
+    DEFAULT_SOFT_LOCK_LOW_STOCK_THRESHOLD,
+    DEFAULT_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
+    ROLE_SUPER_ADMIN,
+    SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD,
+    SETTING_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
+)
 from core.exceptions import (
     AccountLockedError,
     AuthenticationError,
@@ -35,7 +41,12 @@ from models.admin import AdminUser
 from models.audit_log import AuditLog
 from models.base import utc_now
 from models.user import User
-from repositories import admin_repository, audit_repository, user_repository
+from repositories import (
+    admin_repository,
+    audit_repository,
+    setting_repository,
+    user_repository,
+)
 from utils.helpers import log_json_event
 from utils.phone import looks_like_phone, normalize_bd_phone
 
@@ -483,6 +494,13 @@ async def seed_rbac_and_super_admin(db: AsyncSession, settings: Settings) -> Non
                 password_hash=await hash_password_async(settings.FIRST_SUPER_ADMIN_PASSWORD),
                 role=ROLE_SUPER_ADMIN,
             )
+        await setting_repository.ensure_default_settings(
+            db,
+            {
+                SETTING_SOFT_LOCK_RESERVE_WINDOW_MINUTES: DEFAULT_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
+                SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD: DEFAULT_SOFT_LOCK_LOW_STOCK_THRESHOLD,
+            },
+        )
         await db.commit()
     except Exception:
         await db.rollback()

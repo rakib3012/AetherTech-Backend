@@ -32,3 +32,20 @@ LOGIN_RATE_LIMIT_MAX_ATTEMPTS = 10
 LOGIN_RATE_LIMIT_WINDOW_SECONDS = 60
 REGISTER_RATE_LIMIT_MAX_ATTEMPTS = 5
 REGISTER_RATE_LIMIT_WINDOW_SECONDS = 60
+
+SETTING_SOFT_LOCK_RESERVE_WINDOW_MINUTES = "soft_lock_reserve_window_minutes"
+SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD = "soft_lock_low_stock_threshold"
+DEFAULT_SOFT_LOCK_RESERVE_WINDOW_MINUTES = 120
+DEFAULT_SOFT_LOCK_LOW_STOCK_THRESHOLD = 3
+
+STOCK_LEDGER_REASONS: tuple[str, ...] = (
+    "initial_stock",
+    "stock_in",
+    "bulk_stock_in",
+    "adjustment",
+    "damage",
+    "order_confirm",
+    "order_cancel_restore",
+    "order_fake_restore",
+    "return_restock",
+)

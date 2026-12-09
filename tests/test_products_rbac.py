@@ -416,7 +416,7 @@ async def test_rbac_update_variant(
     res = await client.patch(
         f"/api/v1/admin/products/{product.id}/variants/{variant_id}",
         headers={CSRF_HEADER_NAME: csrf},
-        json={"stock": 12},
+        json={"price": "145000.00"},
     )
     assert res.status_code == expected_status
 
@@ -741,7 +741,7 @@ async def test_product_variant_crud_validation_conflicts_soft_delete_and_audit(
                     "sku": "LEGION-32-1TB",
                     "options": {"ram": "32GB", "storage": "1TB"},
                     "price": "205000.00",
-                    "stock": 3,
+                    "stock": 0,
                     "unit_cost": "178000.00",
                 },
             ],
@@ -855,22 +855,30 @@ async def test_product_variant_crud_validation_conflicts_soft_delete_and_audit(
             "sku": "LEGION-64-2TB",
             "options": {"ram": "64GB", "storage": "2TB"},
             "price": "245000.00",
-            "stock": 2,
+            "stock": 0,
             "unit_cost": "210000.00",
         },
     )
     assert add_var.status_code == 201
     variant3_id = add_var.json()["id"]
 
-    # Update variant.
+    # Direct stock mutation via product variant PATCH is forbidden (422).
+    blocked_stock_patch = await client.patch(
+        f"/api/v1/admin/products/{product_id}/variants/{variant3_id}",
+        headers={CSRF_HEADER_NAME: csrf},
+        json={"stock": 99},
+    )
+    assert blocked_stock_patch.status_code == 422
+
+    # Update variant (non-stock fields).
     upd_var = await client.patch(
         f"/api/v1/admin/products/{product_id}/variants/{variant3_id}",
         headers={CSRF_HEADER_NAME: csrf},
-        json={"price": "240000.00", "stock": 4},
+        json={"price": "240000.00"},
     )
     assert upd_var.status_code == 200
     assert upd_var.json()["price"] == "240000.00"
-    assert upd_var.json()["stock"] == 4
+    assert upd_var.json()["stock"] == 0
 
     # Delete variants until 1 remains, then deleting last variant fails (409).
     assert (

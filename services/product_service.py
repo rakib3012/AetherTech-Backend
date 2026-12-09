@@ -18,7 +18,13 @@ from core.exceptions import (
     PermissionDeniedError,
     ValidationDomainError,
 )
-from core.permissions import INVENTORY_COST, INVENTORY_VIEW, PRODUCT_MANAGE
+from core.permissions import (
+    INVENTORY_CONFIGURE,
+    INVENTORY_COST,
+    INVENTORY_SKU_UPDATE,
+    INVENTORY_VIEW,
+    PRODUCT_MANAGE,
+)
 from integrations.storage import StorageInterface, process_product_image
 from models.admin import AdminUser
 from models.base import utc_now
@@ -30,6 +36,7 @@ from repositories import (
     audit_repository,
     brand_repository,
     category_repository,
+    inventory_repository,
     product_repository,
 )
 from schemas.product import ProductImageResponse, ProductResponse, ProductSeoSchema
@@ -385,6 +392,17 @@ async def create_product(
             is_active=is_active,
             variants_data=variants_data,
         )
+        for variant in product.variants:
+            if variant.stock > 0:
+                await inventory_repository.create_stock_ledger_entry(
+                    db,
+                    variant_id=variant.id,
+                    delta=variant.stock,
+                    reason="initial_stock",
+                    note="Initial product stock",
+                    admin_id=actor.id,
+                    stock_after=variant.stock,
+                )
         await audit_repository.create_audit_log(
             db,
             actor_type="admin",
@@ -698,6 +716,16 @@ async def create_variant(
             unit_cost=unit_cost,
             is_active=is_active,
         )
+        if variant.stock > 0:
+            await inventory_repository.create_stock_ledger_entry(
+                db,
+                variant_id=variant.id,
+                delta=variant.stock,
+                reason="initial_stock",
+                note="Initial variant stock",
+                admin_id=actor.id,
+                stock_after=variant.stock,
+            )
         await audit_repository.create_audit_log(
             db,
             actor_type="admin",
@@ -738,7 +766,6 @@ async def update_variant(
     sku: str | None,
     options: dict[str, str] | None,
     price: Decimal | None,
-    stock: int | None,
     track_stock: bool | None,
     low_stock_alert: int | None,
     unit_cost: Decimal | None,
@@ -747,9 +774,18 @@ async def update_variant(
 ) -> ProductVariantResponse:
     """Update a variant belonging to a product and write an audit log."""
     perms = await _ensure_product_manage(db, actor)
+    if "stock" in fields_set:
+        raise ValidationDomainError(
+            "Direct stock updates are forbidden; use inventory stock-in or adjustment endpoints.",
+            field_errors={"stock": "Direct stock update is not allowed."},
+        )
     include_cost = INVENTORY_COST in perms
     if not include_cost and "unit_cost" in fields_set:
         raise PermissionDeniedError(f"Missing required permission: {INVENTORY_COST}")
+    if ("track_stock" in fields_set or "low_stock_alert" in fields_set) and (
+        INVENTORY_CONFIGURE not in perms
+    ):
+        raise PermissionDeniedError(f"Missing required permission: {INVENTORY_CONFIGURE}")
 
     product = await product_repository.get_product_by_id(db, product_id)
     if product is None:
@@ -768,6 +804,8 @@ async def update_variant(
     if "sku" in fields_set:
         target_sku = _require_non_null(sku, field="sku", message="SKU cannot be null.")
         if target_sku != variant.sku:
+            if INVENTORY_SKU_UPDATE not in perms:
+                raise PermissionDeniedError(f"Missing required permission: {INVENTORY_SKU_UPDATE}")
             existing = await product_repository.get_variant_by_sku(db, target_sku)
             if existing is not None and existing.id != variant.id:
                 raise ConflictError(
@@ -786,9 +824,6 @@ async def update_variant(
 
     if "price" in fields_set:
         variant.price = _require_non_null(price, field="price", message="Price cannot be null.")
-
-    if "stock" in fields_set:
-        variant.stock = _require_non_null(stock, field="stock", message="Stock cannot be null.")
 
     if "track_stock" in fields_set:
         variant.track_stock = _require_non_null(

@@ -235,7 +235,6 @@ async def update_variant(
         sku=payload.sku,
         options=payload.options,
         price=payload.price,
-        stock=payload.stock,
         track_stock=payload.track_stock,
         low_stock_alert=payload.low_stock_alert,
         unit_cost=payload.unit_cost,
