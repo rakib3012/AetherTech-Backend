@@ -8,7 +8,12 @@ from models.base import Base
 from models.brand import Brand
 from models.category import Category
 from models.collection import Collection, CollectionProduct
+from models.customer import CustomerProfile
 from models.customer_session import CustomerSession
+from models.idempotency import IdempotencyKey
+from models.order import Order
+from models.order_history import OrderStatusHistory
+from models.order_item import OrderItem
 from models.permission import Permission
 from models.product import Product
 from models.product_image import ProductImage
@@ -30,7 +35,12 @@ __all__ = [
     "Category",
     "Collection",
     "CollectionProduct",
+    "CustomerProfile",
     "CustomerSession",
+    "IdempotencyKey",
+    "Order",
+    "OrderItem",
+    "OrderStatusHistory",
     "Permission",
     "Product",
     "ProductImage",

@@ -311,6 +311,11 @@ def _active_reserved_subquery(db: AsyncSession) -> Subquery:
     )
 
 
+def active_reserved_qty_subquery(db: AsyncSession) -> Subquery:
+    """Return active reservation totals keyed by variant for catalog stock filters."""
+    return _active_reserved_subquery(db)
+
+
 def _apply_inventory_filters[*Ts](
     stmt: Select[*Ts],
     *,

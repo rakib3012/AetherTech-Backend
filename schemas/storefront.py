@@ -1,0 +1,100 @@
+"""Public product detail and server-recomputed cart validation schemas."""
+
+from __future__ import annotations
+
+from decimal import Decimal
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from schemas.product import ProductSeoSchema
+
+
+class PublicProductImage(BaseModel):
+    """Image fields needed by the storefront gallery."""
+
+    url: str
+    position: int
+
+
+class PublicProductVariant(BaseModel):
+    """Storefront variant without internal stock or cost fields."""
+
+    id: int
+    sku: str
+    options: dict[str, str]
+    price: Decimal
+    available_stock: int | None
+
+
+class PublicProductDetailResponse(BaseModel):
+    """Public product detail fields required for product UI and SEO."""
+
+    id: int
+    name: str
+    slug: str
+    product_type: Literal["single", "variable"]
+    category_name: str
+    brand_name: str | None
+    price: Decimal
+    offer_price: Decimal | None
+    short_description: str | None
+    description: str | None
+    specs: dict[str, object]
+    warranty_type: str | None
+    warranty_months: int | None
+    delivery_charge: Decimal | None
+    always_charge_delivery: bool
+    free_delivery: bool
+    seo: ProductSeoSchema | None
+    images: list[PublicProductImage] = Field(default_factory=list)
+    variants: list[PublicProductVariant] = Field(default_factory=list)
+
+
+class CartValidationItem(BaseModel):
+    """A variant and quantity supplied for server-side repricing."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    variant_id: int = Field(ge=1)
+    quantity: int = Field(ge=1, le=999)
+
+
+class CartValidateRequest(BaseModel):
+    """Client cart identifiers only; prices and discounts are never accepted."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    delivery_zone: Literal["dhaka", "outside_dhaka"]
+    items: list[CartValidationItem] = Field(min_length=1, max_length=100)
+
+
+class CartValidatedItem(BaseModel):
+    """One validated cart line with authoritative server pricing."""
+
+    variant_id: int
+    product_id: int
+    product_name: str
+    sku: str
+    options: dict[str, str]
+    quantity: int
+    original_unit_price: Decimal
+    unit_price: Decimal
+    line_subtotal: Decimal
+    line_discount: Decimal
+    line_total: Decimal
+    available_stock: int | None
+
+
+class CartValidateResponse(BaseModel):
+    """Authoritative cart totals and delivery preview."""
+
+    items: list[CartValidatedItem]
+    subtotal: Decimal
+    discount: Decimal
+    delivery_charge: Decimal
+    delivery_reason: Literal["zone_rate", "product_rate", "free"]
+    total: Decimal
+    free_delivery_threshold: Decimal
+    qualifying_subtotal: Decimal
+    amount_to_free_delivery: Decimal

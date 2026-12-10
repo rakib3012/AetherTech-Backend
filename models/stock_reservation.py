@@ -46,8 +46,11 @@ class StockReservation(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    # FK constraint to orders.id is deferred to T10 migration when the orders table is created.
-    order_id: Mapped[int] = mapped_column(Integer, index=True, nullable=False)
+    order_id: Mapped[int] = mapped_column(
+        ForeignKey("orders.id", name="fk_stock_reservations_order_id_orders", ondelete="RESTRICT"),
+        index=True,
+        nullable=False,
+    )
     product_id: Mapped[int] = mapped_column(
         ForeignKey("products.id", ondelete="RESTRICT"),
         index=True,

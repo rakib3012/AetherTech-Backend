@@ -1,0 +1,315 @@
+"""Transactional public checkout and order creation business logic."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+from datetime import timedelta
+from decimal import Decimal
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from core.constants import (
+    DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS,
+    SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
+)
+from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from models.order import Order
+from models.order_history import OrderStatusHistory
+from models.order_item import OrderItem
+from repositories import inventory_repository, order_repository, setting_repository, storefront_repository
+from schemas.order import (
+    DuplicateOrderWarning,
+    OrderCreateItemResponse,
+    OrderCreateRequest,
+    OrderCreateResponse,
+)
+from schemas.storefront import CartValidateRequest, CartValidationItem
+from services.inventory_service import OrderStockItem, reserve_stock_for_order
+from services.storefront_service import validate_cart
+from utils.phone import normalize_bd_phone
+
+_ACTIVE_ORDER_STATUSES = (
+    "Pending",
+    "Hold",
+    "Confirmed",
+    "Sent to courier",
+    "Shipped",
+)
+_ORDER_NUMBER_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+
+
+def _new_order_number() -> str:
+    """Create an eight-character order code without ambiguous letters or digits."""
+    return f"AT-{''.join(secrets.choice(_ORDER_NUMBER_ALPHABET) for _ in range(8))}"
+
+
+def _request_hash(payload: OrderCreateRequest, *, phone: str) -> str:
+    data = payload.model_dump(mode="json")
+    data["phone"] = phone
+    canonical = json.dumps(data, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+async def _duplicate_window_hours(db: AsyncSession) -> int:
+    values = await setting_repository.get_settings_map(db, [SETTING_DUPLICATE_ORDER_WINDOW_HOURS])
+    value = values.get(SETTING_DUPLICATE_ORDER_WINDOW_HOURS)
+    if isinstance(value, bool):
+        return DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS
+    if isinstance(value, int) and value > 0:
+        return value
+    if isinstance(value, str) and value.strip().isdigit() and int(value.strip()) > 0:
+        return int(value.strip())
+    return DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS
+
+
+def _first_order_by_product(rows: list[tuple[Order, int]]) -> dict[int, Order]:
+    latest: dict[int, Order] = {}
+    for order, product_id in rows:
+        latest.setdefault(product_id, order)
+    return latest
+
+
+async def _load_idempotent_response(
+    db: AsyncSession,
+    *,
+    key: str,
+) -> OrderCreateResponse | None:
+    record = await order_repository.get_idempotency_key(db, key)
+    if record is None or record.response is None:
+        return None
+    return OrderCreateResponse.model_validate(record.response)
+
+
+async def create_public_order(
+    db: AsyncSession,
+    *,
+    payload: OrderCreateRequest,
+    idempotency_key: str,
+) -> OrderCreateResponse:
+    """Create a guest COD order atomically and retain its first response for replay."""
+    normalized_phone = normalize_bd_phone(payload.phone)
+    requested_variant_ids = [item.variant_id for item in payload.items]
+    if len(set(requested_variant_ids)) != len(requested_variant_ids):
+        raise ValidationDomainError(
+            "Each variant may appear only once in an order.",
+            field_errors={"items": "Combine quantities for duplicate variants."},
+        )
+
+    existing_response = await _load_idempotent_response(db, key=idempotency_key)
+    if existing_response is not None:
+        return existing_response
+
+    try:
+        await order_repository.create_idempotency_key(
+            db,
+            key=idempotency_key,
+            request_hash=_request_hash(payload, phone=normalized_phone),
+        )
+
+        variants = await storefront_repository.get_active_cart_variants(
+            db,
+            requested_variant_ids,
+        )
+        variant_by_id = {variant.id: variant for variant in variants}
+        if len(variant_by_id) != len(requested_variant_ids):
+            raise ValidationDomainError(
+                "One or more cart variants are unavailable.",
+                field_errors={"items": "Remove unavailable products and try again."},
+            )
+
+        product_ids = sorted({variant.product_id for variant in variants})
+        await inventory_repository.acquire_phone_product_advisory_locks(
+            db,
+            [(normalized_phone, product_id) for product_id in product_ids],
+        )
+        locked_variants = await inventory_repository.lock_variants_ordered(
+            db,
+            requested_variant_ids,
+        )
+        locked_by_id = {variant.id: variant for variant in locked_variants}
+        if len(locked_by_id) != len(requested_variant_ids):
+            raise NotFoundError("One or more product variants no longer exist.")
+        if any(
+            not variant.is_active
+            or not variant.product.is_active
+            or variant.product.deleted_at is not None
+            for variant in locked_variants
+        ):
+            raise ValidationDomainError(
+                "One or more cart variants are unavailable.",
+                field_errors={"items": "Remove unavailable products and try again."},
+            )
+
+        active_orders = await order_repository.list_orders_for_phone_products(
+            db,
+            phone=normalized_phone,
+            product_ids=product_ids,
+            statuses=_ACTIVE_ORDER_STATUSES,
+        )
+        active_by_product = _first_order_by_product(active_orders)
+        if active_by_product:
+            product_order_summary = "; ".join(
+                f"{product_id}: {order.order_number} ({order.status})"
+                for product_id, order in sorted(active_by_product.items())
+            )
+            raise ConflictError(
+                "An active order already exists for this phone number and product.",
+                code="active_order_exists",
+                field_errors={"active_orders": product_order_summary},
+            )
+
+        duplicate_window = await _duplicate_window_hours(db)
+        now = await inventory_repository.get_db_now(db)
+        recent_orders = await order_repository.list_orders_for_phone_products(
+            db,
+            phone=normalized_phone,
+            product_ids=product_ids,
+            created_after=now - timedelta(hours=duplicate_window),
+        )
+        # Active statuses were already hard-blocked above; this query is only for non-active orders.
+        recent_orders = [
+            (order, product_id)
+            for order, product_id in recent_orders
+            if order.status not in _ACTIVE_ORDER_STATUSES
+        ]
+        latest_duplicate_by_product = _first_order_by_product(recent_orders)
+        duplicate_warnings = [
+            DuplicateOrderWarning(
+                product_id=product_id,
+                order_number=order.order_number,
+                status=order.status,
+            )
+            for product_id, order in sorted(latest_duplicate_by_product.items())
+        ]
+        if duplicate_warnings and not payload.duplicate_override:
+            warning_details = "; ".join(
+                f"product {warning.product_id}: {warning.order_number} ({warning.status})"
+                for warning in duplicate_warnings
+            )
+            raise ConflictError(
+                "A recent order for this product was found. Confirm the duplicate override to continue.",
+                code="duplicate_warning",
+                field_errors={"duplicate_orders": warning_details},
+            )
+
+        cart_request = CartValidateRequest(
+            delivery_zone=payload.delivery_zone,
+            items=[
+                CartValidationItem(variant_id=item.variant_id, quantity=item.quantity)
+                for item in payload.items
+            ],
+        )
+        cart = await validate_cart(db, payload=cart_request)
+        cart_item_by_id = {item.variant_id: item for item in cart.items}
+        profile = await order_repository.upsert_customer_profile(
+            db,
+            phone=normalized_phone,
+            name=payload.name,
+            opt_in=payload.offers_opt_in,
+        )
+        latest_duplicate = (
+            max(
+                latest_duplicate_by_product.values(),
+                key=lambda order: (order.created_at, order.id),
+            )
+            if latest_duplicate_by_product
+            else None
+        )
+        order = Order(
+            order_number=_new_order_number(),
+            status="Pending",
+            customer_profile_id=profile.id,
+            user_id=None,
+            name=payload.name,
+            phone=normalized_phone,
+            district=payload.district,
+            thana=payload.thana,
+            address=payload.address,
+            note=payload.note,
+            offers_opt_in=payload.offers_opt_in,
+            subtotal=cart.subtotal,
+            discount=cart.discount,
+            delivery_charge=cart.delivery_charge,
+            delivery_reason=cart.delivery_reason,
+            total=cart.total,
+            payment_method="cod",
+            duplicate_of_id=latest_duplicate.id if latest_duplicate is not None else None,
+        )
+        await order_repository.create_order(db, order)
+
+        await reserve_stock_for_order(
+            db,
+            order_id=order.id,
+            phone=normalized_phone,
+            items=[
+                OrderStockItem(variant_id=item.variant_id, qty=item.quantity)
+                for item in payload.items
+            ],
+            is_blacklisted=False,
+        )
+
+        for item in payload.items:
+            source_variant = locked_by_id[item.variant_id]
+            cart_item = cart_item_by_id[item.variant_id]
+            await order_repository.create_order_item(
+                db,
+                OrderItem(
+                    order_id=order.id,
+                    variant_id=source_variant.id,
+                    name=source_variant.product.name,
+                    sku=source_variant.sku,
+                    attributes=dict(source_variant.options),
+                    price=cart_item.unit_price,
+                    qty=item.quantity,
+                ),
+            )
+
+        await order_repository.create_status_history(
+            db,
+            OrderStatusHistory(
+                order_id=order.id,
+                from_status=None,
+                to_status="Pending",
+                note="Order placed.",
+            ),
+        )
+        response = OrderCreateResponse(
+            order_number=order.order_number,
+            status="Pending",
+            subtotal=cart.subtotal,
+            discount=cart.discount,
+            delivery_charge=cart.delivery_charge,
+            delivery_reason=cart.delivery_reason,
+            total=cart.total,
+            items=[
+                OrderCreateItemResponse(
+                    product_name=item.product_name,
+                    sku=item.sku,
+                    options=dict(item.options),
+                    quantity=item.quantity,
+                    unit_price=item.unit_price,
+                    line_total=item.line_total,
+                )
+                for item in cart.items
+            ],
+            duplicate_warnings=duplicate_warnings,
+        )
+        record = await order_repository.get_idempotency_key(db, idempotency_key)
+        if record is None:
+            raise RuntimeError("Idempotency record disappeared during order creation.")
+        record.response = response.model_dump(mode="json")
+        await db.flush()
+        await db.commit()
+        return response
+    except IntegrityError as exc:
+        await db.rollback()
+        replay = await _load_idempotent_response(db, key=idempotency_key)
+        if replay is not None:
+            return replay
+        raise ConflictError("Order could not be created due to conflicting data.") from exc
+    except Exception:
+        await db.rollback()
+        raise

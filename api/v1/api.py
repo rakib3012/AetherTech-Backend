@@ -10,7 +10,16 @@ from api.v1.admin import collections as admin_collections
 from api.v1.admin import inventory as admin_inventory
 from api.v1.admin import products as admin_products
 from api.v1.admin import users as admin_users
-from api.v1.endpoints import attributes, auth, brands, categories, collections
+from api.v1.endpoints import (
+    attributes,
+    auth,
+    brands,
+    cart,
+    categories,
+    collections,
+    orders,
+    products,
+)
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
@@ -18,6 +27,9 @@ api_router.include_router(categories.router)
 api_router.include_router(brands.router)
 api_router.include_router(attributes.router)
 api_router.include_router(collections.router)
+api_router.include_router(products.router)
+api_router.include_router(cart.router)
+api_router.include_router(orders.router)
 api_router.include_router(admin_auth.router)
 api_router.include_router(admin_users.router)
 api_router.include_router(admin_categories.router)

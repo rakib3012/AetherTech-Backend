@@ -219,7 +219,24 @@ class PublicProductCardResponse(BaseModel):
     primary_image_url: str | None
     badge: ProductBadgeSchema | None
     in_stock: bool
+    available_stock: int | None
     best_selling_pin: bool
+
+
+class PublicProductListResponse(BaseModel):
+    """Paginated public storefront product cards."""
+
+    items: list[PublicProductCardResponse]
+    total: int
+    page: int
+    page_size: int
+
+
+class ProductAutocompleteResponse(BaseModel):
+    """Compact autocomplete results for the storefront search box."""
+
+    query: str
+    items: list[PublicProductCardResponse]
 
 
 class PublicCollectionResponse(BaseModel):

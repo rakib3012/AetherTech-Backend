@@ -34,6 +34,7 @@ from schemas.collection import (
     PublicProductCardResponse,
 )
 from services.auth_service import get_admin_permissions
+from services.inventory_service import get_available_stock_map
 from utils.helpers import log_json_event
 
 logger = logging.getLogger("aethertech.collections")
@@ -232,29 +233,51 @@ def compute_best_selling_product_ids(
     return [row[0] for row in eligible[:best_selling_count]]
 
 
-def _to_public_product_card(
-    product: Product,
+async def to_public_product_cards(
+    db: AsyncSession,
+    products: Sequence[Product],
     *,
     now: datetime,
     new_arrivals_days: int,
     best_selling_ids: set[int],
-) -> PublicProductCardResponse:
-    return PublicProductCardResponse(
-        id=product.id,
-        name=product.name,
-        slug=product.slug,
-        price=product.price,
-        offer_price=product.offer_price,
-        primary_image_url=_primary_image_url(product),
-        badge=resolve_product_badge(
-            product,
-            now=now,
-            new_arrivals_days=new_arrivals_days,
-            best_selling_ids=best_selling_ids,
-        ),
-        in_stock=_is_product_in_stock(product),
-        best_selling_pin=product.best_selling_pin,
-    )
+) -> list[PublicProductCardResponse]:
+    """Build public cards with reservation-aware stock using the shared stock calculation."""
+    variant_ids = [
+        variant.id
+        for product in products
+        for variant in product.variants
+        if variant.is_active and variant.track_stock
+    ]
+    available_by_variant = await get_available_stock_map(db, variant_ids)
+    cards: list[PublicProductCardResponse] = []
+    for product in products:
+        active_variants = [variant for variant in product.variants if variant.is_active]
+        has_untracked_variant = any(not variant.track_stock for variant in active_variants)
+        available_stock = (
+            None
+            if has_untracked_variant
+            else sum(available_by_variant.get(variant.id, 0) for variant in active_variants)
+        )
+        cards.append(
+            PublicProductCardResponse(
+                id=product.id,
+                name=product.name,
+                slug=product.slug,
+                price=product.price,
+                offer_price=product.offer_price,
+                primary_image_url=_primary_image_url(product),
+                badge=resolve_product_badge(
+                    product,
+                    now=now,
+                    new_arrivals_days=new_arrivals_days,
+                    best_selling_ids=best_selling_ids,
+                ),
+                in_stock=has_untracked_variant or (available_stock or 0) > 0,
+                available_stock=available_stock,
+                best_selling_pin=product.best_selling_pin,
+            )
+        )
+    return cards
 
 
 async def _ensure_catalog_manage(db: AsyncSession, actor: AdminUser) -> None:
@@ -675,15 +698,13 @@ async def get_public_collection_by_slug(
         )
     )
 
-    cards = [
-        _to_public_product_card(
-            product,
-            now=effective_now,
-            new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
-            best_selling_ids=best_selling_ids,
-        )
-        for product, _ in product_rows
-    ]
+    cards = await to_public_product_cards(
+        db,
+        [product for product, _ in product_rows],
+        now=effective_now,
+        new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
+        best_selling_ids=best_selling_ids,
+    )
     base = _to_public_collection_response(collection, product_count=len(cards))
     return PublicCollectionDetailResponse(**base.model_dump(), products=cards)
 
@@ -703,15 +724,13 @@ async def list_offer_group(
         page=page,
         page_size=page_size,
     )
-    items = [
-        _to_public_product_card(
-            product,
-            now=effective_now,
-            new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
-            best_selling_ids=set(),
-        )
-        for product in products
-    ]
+    items = await to_public_product_cards(
+        db,
+        products,
+        now=effective_now,
+        new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
+        best_selling_ids=set(),
+    )
     return AutomaticGroupResponse(
         key="offers",
         title="Offers",
@@ -739,15 +758,13 @@ async def list_new_arrivals_group(
         page=page,
         page_size=page_size,
     )
-    items = [
-        _to_public_product_card(
-            product,
-            now=effective_now,
-            new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
-            best_selling_ids=set(),
-        )
-        for product in products
-    ]
+    items = await to_public_product_cards(
+        db,
+        products,
+        now=effective_now,
+        new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
+        best_selling_ids=set(),
+    )
     return AutomaticGroupResponse(
         key="new_arrivals",
         title="New Arrivals",
@@ -785,15 +802,13 @@ async def list_best_selling_group(
     page_ids = ranked_ids[start:end]
     page_products = await collection_repository.list_active_products_by_ids(db, page_ids)
 
-    items = [
-        _to_public_product_card(
-            product,
-            now=effective_now,
-            new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
-            best_selling_ids=best_selling_ids,
-        )
-        for product in page_products
-    ]
+    items = await to_public_product_cards(
+        db,
+        page_products,
+        now=effective_now,
+        new_arrivals_days=settings.NEW_ARRIVALS_DAYS,
+        best_selling_ids=best_selling_ids,
+    )
     return AutomaticGroupResponse(
         key="best_selling",
         title="Best Selling",

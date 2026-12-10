@@ -1,6 +1,7 @@
 """Public storefront collection and automatic group endpoints (`/api/v1/collections/*`)."""
 
-from typing import Annotated
+from decimal import Decimal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,8 +12,9 @@ from schemas.collection import (
     AutomaticGroupResponse,
     PublicCollectionDetailResponse,
     PublicCollectionResponse,
+    PublicProductListResponse,
 )
-from services import collection_service
+from services import catalog_service, collection_service
 
 router = APIRouter(prefix="/collections", tags=["Collections"])
 
@@ -90,4 +92,40 @@ async def get_public_collection(
         db,
         slug=slug,
         settings=settings,
+    )
+
+
+@router.get("/{slug}/products", response_model=PublicProductListResponse)
+async def list_public_collection_products(
+    slug: str,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    page: Annotated[int, Query(ge=1)] = 1,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 20,
+    search: Annotated[str | None, Query(max_length=200)] = None,
+    category_id: Annotated[int | None, Query(ge=1)] = None,
+    brand_id: Annotated[int | None, Query(ge=1)] = None,
+    price_min: Annotated[Decimal | None, Query(ge=Decimal("0"))] = None,
+    price_max: Annotated[Decimal | None, Query(ge=Decimal("0"))] = None,
+    spec: Annotated[list[str] | None, Query(max_length=20)] = None,
+    in_stock: bool | None = None,
+    offer: bool | None = None,
+    sort: Literal["newest", "price_asc", "price_desc", "popular"] = "newest",
+) -> PublicProductListResponse:
+    """Return a filtered and paginated list of products in a visible collection."""
+    return await catalog_service.list_public_products(
+        db,
+        settings=settings,
+        page=page,
+        page_size=page_size,
+        search=search,
+        category_id=category_id,
+        brand_id=brand_id,
+        price_min=price_min,
+        price_max=price_max,
+        specs=spec,
+        in_stock=in_stock,
+        offer=offer,
+        collection_slug=slug,
+        sort=sort,
     )

@@ -69,8 +69,11 @@ class StockLedger(Base):
     delta: Mapped[int] = mapped_column(Integer, nullable=False)
     reason: Mapped[str] = mapped_column(String(40), index=True, nullable=False)
     note: Mapped[str | None] = mapped_column(Text, nullable=True)
-    # FK constraint to orders.id is deferred to T10 migration when the orders table is created.
-    order_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
+    order_id: Mapped[int | None] = mapped_column(
+        ForeignKey("orders.id", name="fk_stock_ledger_order_id_orders", ondelete="RESTRICT"),
+        index=True,
+        nullable=True,
+    )
     approval_id: Mapped[int | None] = mapped_column(Integer, index=True, nullable=True)
     admin_id: Mapped[int | None] = mapped_column(
         ForeignKey("admin_users.id", ondelete="RESTRICT"),

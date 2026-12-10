@@ -4,13 +4,180 @@ from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import String, cast, exists, func, literal_column, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from models.collection import Collection, CollectionProduct
 from models.product import Product
 from models.product_image import ProductImage
 from models.product_variant import ProductVariant
+from repositories import inventory_repository
+
+
+def _storefront_search_filter(db: AsyncSession, query: str) -> Any:
+    """Build PostgreSQL full-text/trigram search, with a SQLite test fallback."""
+    if db.get_bind().dialect.name == "postgresql":
+        search_vector = _storefront_search_vector()
+        search_query = func.plainto_tsquery(literal_column("'simple'"), query)
+        return or_(
+            search_vector.op("@@")(search_query),
+            Product.name.op("%")(query),
+            Product.slug.op("%")(query),
+            Product.variants.any(ProductVariant.sku.op("%")(query)),
+        )
+    pattern = f"%{query}%"
+    return or_(
+        Product.name.ilike(pattern),
+        Product.slug.ilike(pattern),
+        Product.variants.any(ProductVariant.sku.ilike(pattern)),
+    )
+
+
+def _storefront_search_order(db: AsyncSession, query: str) -> Any | None:
+    if db.get_bind().dialect.name != "postgresql":
+        return None
+    search_vector = _storefront_search_vector()
+    search_query = func.plainto_tsquery(literal_column("'simple'"), query)
+    return (
+        func.ts_rank(search_vector, search_query)
+        + func.greatest(
+            func.similarity(Product.name, query),
+            func.similarity(Product.slug, query),
+        )
+    ).desc()
+
+
+def _storefront_search_vector() -> Any:
+    search_text = (
+        func.coalesce(Product.name, literal_column("''"))
+        + literal_column("' '")
+        + func.coalesce(Product.slug, literal_column("''"))
+        + literal_column("' '")
+        + func.coalesce(Product.short_description, literal_column("''"))
+    )
+    return func.to_tsvector(literal_column("'simple'"), search_text)
+
+
+async def list_storefront_products(
+    db: AsyncSession,
+    *,
+    page: int,
+    page_size: int,
+    search: str | None = None,
+    category_id: int | None = None,
+    brand_id: int | None = None,
+    price_min: Decimal | None = None,
+    price_max: Decimal | None = None,
+    specs: Sequence[tuple[str, str]] = (),
+    in_stock: bool | None = None,
+    offer: bool | None = None,
+    collection_id: int | None = None,
+    sort: str = "newest",
+) -> tuple[list[Product], int]:
+    """Return paginated active, non-deleted products with public filters applied."""
+    filters: list[Any] = [
+        Product.is_active.is_(True),
+        Product.deleted_at.is_(None),
+        exists(
+            select(1).where(
+                ProductVariant.product_id == Product.id,
+                ProductVariant.is_active.is_(True),
+            )
+        ),
+    ]
+    if category_id is not None:
+        filters.append(Product.category_id == category_id)
+    if brand_id is not None:
+        filters.append(Product.brand_id == brand_id)
+
+    effective_price = func.coalesce(Product.offer_price, Product.price)
+    if price_min is not None:
+        filters.append(effective_price >= price_min)
+    if price_max is not None:
+        filters.append(effective_price <= price_max)
+
+    for key, value in specs:
+        string_value = cast(Product.specs[key].as_string(), String) == value
+        if value.lower() in {"true", "false"}:
+            boolean_value = Product.specs[key].as_boolean().is_(value.lower() == "true")
+            filters.append(or_(string_value, boolean_value))
+        else:
+            filters.append(string_value)
+
+    if in_stock is not None:
+        reservations = inventory_repository.active_reserved_qty_subquery(db)
+        available = ProductVariant.stock - func.coalesce(reservations.c.reserved_qty, 0)
+        variant_in_stock = exists(
+            select(1)
+            .select_from(ProductVariant)
+            .outerjoin(reservations, reservations.c.variant_id == ProductVariant.id)
+            .where(
+                ProductVariant.product_id == Product.id,
+                ProductVariant.is_active.is_(True),
+                or_(ProductVariant.track_stock.is_(False), available > 0),
+            )
+        )
+        filters.append(variant_in_stock if in_stock else ~variant_in_stock)
+
+    if offer is True:
+        filters.extend(
+            [Product.offer_price.is_not(None), Product.offer_price < Product.price]
+        )
+    elif offer is False:
+        filters.append(or_(Product.offer_price.is_(None), Product.offer_price >= Product.price))
+
+    if collection_id is not None:
+        now_expr = inventory_repository.db_utc_now_expr(db)
+        filters.append(
+            exists(
+                select(1)
+                .select_from(CollectionProduct)
+                .join(Collection, Collection.id == CollectionProduct.collection_id)
+                .where(
+                    CollectionProduct.product_id == Product.id,
+                    Collection.id == collection_id,
+                    Collection.is_active.is_(True),
+                    or_(Collection.starts_at.is_(None), Collection.starts_at <= now_expr),
+                    or_(Collection.ends_at.is_(None), Collection.ends_at >= now_expr),
+                )
+            )
+        )
+
+    clean_search = search.strip() if search and search.strip() else None
+    if clean_search:
+        filters.append(_storefront_search_filter(db, clean_search))
+
+    total = (await db.scalar(select(func.count(Product.id)).where(*filters))) or 0
+    stmt = (
+        select(Product)
+        .options(selectinload(Product.variants), selectinload(Product.images))
+        .where(*filters)
+    )
+
+    search_order = (
+        _storefront_search_order(db, clean_search) if clean_search is not None else None
+    )
+    if search_order is not None:
+        stmt = stmt.order_by(search_order)
+
+    if sort == "price_asc":
+        stmt = stmt.order_by(effective_price.asc(), Product.id.asc())
+    elif sort == "price_desc":
+        stmt = stmt.order_by(effective_price.desc(), Product.id.desc())
+    elif sort == "popular":
+        stmt = stmt.order_by(
+            Product.best_selling_pin.desc(),
+            Product.created_at.desc(),
+            Product.id.desc(),
+        )
+    else:
+        stmt = stmt.order_by(Product.created_at.desc(), Product.id.desc())
+
+    scalars = await db.scalars(
+        stmt.offset((page - 1) * page_size).limit(page_size)
+    )
+    return list(scalars.all()), total
 
 
 async def get_product_by_id(db: AsyncSession, product_id: int) -> Product | None:
