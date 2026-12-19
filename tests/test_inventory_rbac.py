@@ -22,6 +22,8 @@ from models.audit_log import AuditLog
 from models.base import utc_now
 from models.brand import Brand
 from models.category import Category
+from models.customer import CustomerProfile
+from models.order import Order
 from models.permission import Permission
 from models.product import Product
 from models.product_variant import ProductVariant
@@ -31,6 +33,7 @@ from models.stock_ledger import StockLedger
 from services import inventory_service, product_service
 from services.inventory_service import OrderStockItem
 from tests.conftest import make_admin, make_customer
+from utils.phone import normalize_bd_phone
 
 pytestmark = pytest.mark.anyio
 
@@ -129,6 +132,52 @@ async def _seed_catalog_variant(
     await db.refresh(product)
     await db.refresh(variant)
     return cat, brand, product, variant
+
+
+async def _seed_order(
+    db: AsyncSession,
+    *,
+    order_id: int,
+    phone: str = "01700000000",
+) -> Order:
+    normalized_phone = normalize_bd_phone(phone)
+    profile = await db.scalar(
+        select(CustomerProfile).where(CustomerProfile.phone == normalized_phone)
+    )
+    if profile is None:
+        profile = CustomerProfile(
+            phone=normalized_phone,
+            name=f"Order Customer {normalized_phone}",
+            opt_in=False,
+        )
+        db.add(profile)
+        await db.flush()
+
+    order = Order(
+        id=order_id,
+        order_number=f"AT-INV-{order_id:06d}",
+        status="Pending",
+        customer_profile_id=profile.id,
+        user_id=None,
+        name=profile.name,
+        phone=normalized_phone,
+        district="Dhaka",
+        thana="Dhanmondi",
+        address="House 1, Road 1",
+        note=None,
+        offers_opt_in=False,
+        subtotal=Decimal("1000.00"),
+        discount=Decimal("0.00"),
+        delivery_charge=Decimal("60.00"),
+        delivery_reason="zone_rate",
+        total=Decimal("1060.00"),
+        payment_method="cod",
+        duplicate_of_id=None,
+    )
+    db.add(order)
+    await db.commit()
+    await db.refresh(order)
+    return order
 
 
 @pytest.mark.parametrize(
@@ -633,6 +682,7 @@ async def test_stock_in_bulk_adjust_and_track_stock_false_manual_changes(
         assert bad_res.status_code == 422
 
     # Adjust below active reservation holds -> 409 ConflictError.
+    await _seed_order(db_session, order_id=9001, phone="01711111111")
     await inventory_service.reserve_stock_for_order(
         db_session,
         order_id=9001,
@@ -757,6 +807,15 @@ async def test_soft_stock_lock_threshold_expiry_blacklist_and_phone_product_rule
     db_session.add_all([va1, va2, vb1])
     await db_session.commit()
     va1_id, va2_id, vb1_id = va1.id, va2.id, vb1.id
+    for oid, phone in (
+        (101, "01712345678"),
+        (102, "+880 1712-345678"),
+        (103, "01712345678"),
+        (104, "01999999999"),
+        (105, "01811111111"),
+        (106, "01811111111"),
+    ):
+        await _seed_order(db_session, order_id=oid, phone=phone)
 
     # 1. Plentiful stock (10 - 2 = 8 > threshold 3) & always_reserve=False -> NO hold created.
     holds_plenty = await inventory_service.reserve_stock_for_order(
@@ -864,6 +923,12 @@ async def test_confirm_usable_stock_protection_idempotency_and_restoration(
 
     v_tracked_id = v_tracked.id
     v_untracked_id = v_untracked.id
+    for oid, phone in (
+        (201, "01722222222"),
+        (202, "01733333333"),
+        (203, "01744444444"),
+    ):
+        await _seed_order(db_session, order_id=oid, phone=phone)
 
     # Order 201 holds 2 units.
     await inventory_service.reserve_stock_for_order(
@@ -1002,6 +1067,7 @@ async def test_return_restock_approval_idempotency_and_partial_unique_indexes(
     admin = await make_admin(db_session, email="ret-adm@aethertech.local", role=ROLE_ADMIN)
     variant_id = variant.id
     admin_id = admin.id
+    await _seed_order(db_session, order_id=301, phone="01700000301")
 
     res_confirm = await inventory_service.confirm_deduct_stock_for_order(
         db_session,
@@ -1215,6 +1281,8 @@ async def test_last_unit_race_sequential_and_real_postgres_concurrency(
     )
 
     # First order takes the last unit.
+    await _seed_order(db_session, order_id=501, phone="01755555551")
+    await _seed_order(db_session, order_id=502, phone="01755555552")
     holds1 = await inventory_service.reserve_stock_for_order(
         db_session,
         order_id=501,
@@ -1256,6 +1324,8 @@ async def test_last_unit_race_sequential_and_real_postgres_concurrency(
     )
 
     pg_var_id = pg_var.id
+    await _seed_order(db_session, order_id=601, phone="01766666661")
+    await _seed_order(db_session, order_id=602, phone="01766666662")
 
     engine = create_async_engine(test_db_url, pool_pre_ping=True)
     session_factory = async_sessionmaker(
@@ -1328,6 +1398,7 @@ async def test_inventory_settings_drive_soft_lock_window_and_threshold(
     }
 
     # With threshold=8, ordering 2 from 10 leaves 8 <= 8 -> creates a ~30 min hold!
+    await _seed_order(db_session, order_id=701, phone="01777777777")
     before_reserve = utc_now()
     holds = await inventory_service.reserve_stock_for_order(
         db_session,
@@ -1395,24 +1466,33 @@ async def test_variant_sku_config_cost_and_settings_audit_logs(
     by_action = {entry.action: entry for entry in audits}
 
     assert "inventory.sku_updated" in by_action
-    assert by_action["inventory.sku_updated"].entity == f"product_variant:{variant_id}"
-    assert by_action["inventory.sku_updated"].before is not None
-    assert by_action["inventory.sku_updated"].after is not None
-    assert by_action["inventory.sku_updated"].before["sku"] == "AUD-OLD-1"
-    assert by_action["inventory.sku_updated"].after["sku"] == "AUD-NEW-1"
+    sku_audit = by_action["inventory.sku_updated"]
+    assert sku_audit.entity == f"product_variant:{variant_id}"
+    sku_before = sku_audit.before
+    sku_after = sku_audit.after
+    assert sku_before is not None
+    assert sku_after is not None
+    assert sku_before["sku"] == "AUD-OLD-1"
+    assert sku_after["sku"] == "AUD-NEW-1"
 
     assert "inventory.config_updated" in by_action
-    assert by_action["inventory.config_updated"].before is not None
-    assert by_action["inventory.config_updated"].after is not None
-    assert by_action["inventory.config_updated"].before["track_stock"] is True
-    assert by_action["inventory.config_updated"].after["track_stock"] is False
-    assert by_action["inventory.config_updated"].after["low_stock_alert"] == 7
+    cfg_audit = by_action["inventory.config_updated"]
+    cfg_before = cfg_audit.before
+    cfg_after = cfg_audit.after
+    assert cfg_before is not None
+    assert cfg_after is not None
+    assert cfg_before["track_stock"] is True
+    assert cfg_after["track_stock"] is False
+    assert cfg_after["low_stock_alert"] == 7
 
     assert "inventory.cost_updated" in by_action
-    assert by_action["inventory.cost_updated"].before is not None
-    assert by_action["inventory.cost_updated"].after is not None
-    assert by_action["inventory.cost_updated"].before["unit_cost"] == "1000.00"
-    assert by_action["inventory.cost_updated"].after["unit_cost"] == "1250.50"
+    cost_audit = by_action["inventory.cost_updated"]
+    cost_before = cost_audit.before
+    cost_after = cost_audit.after
+    assert cost_before is not None
+    assert cost_after is not None
+    assert cost_before["unit_cost"] == "1000.00"
+    assert cost_after["unit_cost"] == "1250.50"
 
     assert "inventory_settings.updated" in by_action
     assert by_action["inventory_settings.updated"].entity == "settings:soft_lock"
@@ -1439,6 +1519,7 @@ async def test_concurrent_confirm_restore_and_return_restock_idempotency(
     seq_var_id = seq_var.id
     admin = await make_admin(db_session, email="conc-admin@aethertech.local", role=ROLE_ADMIN)
     admin_id = admin.id
+    await _seed_order(db_session, order_id=801, phone="01700000801")
 
     # Sequential double-confirm & cross-reason double-restore verification.
     c1 = await inventory_service.confirm_deduct_stock_for_order(
@@ -1490,6 +1571,12 @@ async def test_concurrent_confirm_restore_and_return_restock_idempotency(
         low_stock_alert=3,
     )
     pg_var_id = pg_var.id
+    for oid, phone in (
+        (901, "01700000901"),
+        (902, "01700000902"),
+        (903, "01700000903"),
+    ):
+        await _seed_order(db_session, order_id=oid, phone=phone)
 
     engine = create_async_engine(test_db_url, pool_pre_ping=True)
     session_factory = async_sessionmaker(

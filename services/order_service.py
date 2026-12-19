@@ -6,7 +6,6 @@ import hashlib
 import json
 import secrets
 from datetime import timedelta
-from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,7 +18,12 @@ from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from models.order import Order
 from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
-from repositories import inventory_repository, order_repository, setting_repository, storefront_repository
+from repositories import (
+    inventory_repository,
+    order_repository,
+    setting_repository,
+    storefront_repository,
+)
 from schemas.order import (
     DuplicateOrderWarning,
     OrderCreateItemResponse,
@@ -190,7 +194,8 @@ async def create_public_order(
                 for warning in duplicate_warnings
             )
             raise ConflictError(
-                "A recent order for this product was found. Confirm the duplicate override to continue.",
+                "A recent order for this product was found. "
+                "Confirm the duplicate override to continue.",
                 code="duplicate_warning",
                 field_errors={"duplicate_orders": warning_details},
             )

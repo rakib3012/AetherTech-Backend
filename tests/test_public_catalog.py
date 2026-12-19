@@ -10,6 +10,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from models.base import utc_now
 from models.category import Category
 from models.collection import Collection, CollectionProduct
+from models.customer import CustomerProfile
+from models.order import Order
 from models.product import Product
 from models.product_variant import ProductVariant
 from models.stock_reservation import StockReservation
@@ -90,6 +92,37 @@ async def test_public_catalog_filters_reserved_stock_and_specs(
         slug="inactive-headset",
         is_active=False,
     )
+    profile = CustomerProfile(
+        phone="01711111111",
+        name="Catalog Reservation Customer",
+        opt_in=False,
+    )
+    db_session.add(profile)
+    await db_session.flush()
+    db_session.add(
+        Order(
+            id=1,
+            order_number="AT-CAT-000001",
+            status="Pending",
+            customer_profile_id=profile.id,
+            user_id=None,
+            name=profile.name,
+            phone="01711111111",
+            district="Dhaka",
+            thana="Dhanmondi",
+            address="House 1, Road 1",
+            note=None,
+            offers_opt_in=False,
+            subtotal=Decimal("1000.00"),
+            discount=Decimal("0.00"),
+            delivery_charge=Decimal("60.00"),
+            delivery_reason="zone_rate",
+            total=Decimal("1060.00"),
+            payment_method="cod",
+            duplicate_of_id=None,
+        )
+    )
+    await db_session.flush()
     db_session.add(
         StockReservation(
             order_id=1,

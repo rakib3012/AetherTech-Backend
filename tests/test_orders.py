@@ -131,7 +131,9 @@ async def test_recent_non_active_duplicate_requires_override_and_records_link(
 ) -> None:
     product = await _make_product(db_session, slug="duplicate-phone", stock=10)
     await db_session.commit()
-    payload = _checkout_payload(product.variants[0].id, phone="01811111111")
+    product_id = product.id
+    variant_id = product.variants[0].id
+    payload = _checkout_payload(variant_id, phone="01811111111")
     first = await client.post(
         "/api/v1/orders",
         headers={"Idempotency-Key": "first-order-key"},
@@ -143,6 +145,7 @@ async def test_recent_non_active_duplicate_requires_override_and_records_link(
         select(Order).where(Order.order_number == first.json()["order_number"])
     )
     assert original is not None
+    original_id = original.id
     original.status = "Cancelled"
     await db_session.commit()
 
@@ -155,7 +158,7 @@ async def test_recent_non_active_duplicate_requires_override_and_records_link(
     assert warning.json()["code"] == "duplicate_warning"
 
     allowed_payload = _checkout_payload(
-        product.variants[0].id,
+        variant_id,
         phone="01811111111",
         override=True,
     )
@@ -167,7 +170,7 @@ async def test_recent_non_active_duplicate_requires_override_and_records_link(
     assert allowed.status_code == 201
     assert allowed.json()["duplicate_warnings"] == [
         {
-            "product_id": product.id,
+            "product_id": product_id,
             "order_number": first.json()["order_number"],
             "status": "Cancelled",
         }
@@ -177,7 +180,7 @@ async def test_recent_non_active_duplicate_requires_override_and_records_link(
         select(Order).where(Order.order_number == allowed.json()["order_number"])
     )
     assert duplicate is not None
-    assert duplicate.duplicate_of_id == original.id
+    assert duplicate.duplicate_of_id == original_id
     assert await db_session.scalar(select(func.count(CustomerProfile.id))) == 1
     profile = await db_session.scalar(select(CustomerProfile))
     assert profile is not None

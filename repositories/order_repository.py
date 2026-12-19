@@ -87,27 +87,29 @@ async def upsert_customer_profile(
         "updated_at": now,
     }
     dialect_name = db.get_bind().dialect.name
+    conflict_set: dict[str, Any] = {
+        "name": name,
+        "opt_in": opt_in,
+        "deleted_at": None,
+        "updated_at": now,
+    }
     if dialect_name == "postgresql":
-        statement = postgresql_insert(CustomerProfile).values(**values)
-        statement = statement.on_conflict_do_update(
-            index_elements=[CustomerProfile.phone],
-            set_={
-                "name": name,
-                "opt_in": opt_in,
-                "deleted_at": None,
-                "updated_at": now,
-            },
+        await db.execute(
+            postgresql_insert(CustomerProfile)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=[CustomerProfile.phone],
+                set_=conflict_set,
+            )
         )
     elif dialect_name == "sqlite":
-        statement = sqlite_insert(CustomerProfile).values(**values)
-        statement = statement.on_conflict_do_update(
-            index_elements=[CustomerProfile.phone],
-            set_={
-                "name": name,
-                "opt_in": opt_in,
-                "deleted_at": None,
-                "updated_at": now,
-            },
+        await db.execute(
+            sqlite_insert(CustomerProfile)
+            .values(**values)
+            .on_conflict_do_update(
+                index_elements=[CustomerProfile.phone],
+                set_=conflict_set,
+            )
         )
     else:
         profile = await db.scalar(
@@ -124,7 +126,6 @@ async def upsert_customer_profile(
         await db.flush()
         return profile
 
-    await db.execute(statement)
     profile = await db.scalar(
         select(CustomerProfile)
         .where(CustomerProfile.phone == phone)
