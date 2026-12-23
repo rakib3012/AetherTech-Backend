@@ -14,6 +14,8 @@ from models.idempotency import IdempotencyKey
 from models.order import Order
 from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
+from models.order_note import OrderNote
+from models.order_return import OrderReturn
 from models.permission import Permission
 from models.product import Product
 from models.product_image import ProductImage
@@ -40,6 +42,8 @@ __all__ = [
     "IdempotencyKey",
     "Order",
     "OrderItem",
+    "OrderNote",
+    "OrderReturn",
     "OrderStatusHistory",
     "Permission",
     "Product",

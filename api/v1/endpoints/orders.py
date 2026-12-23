@@ -38,4 +38,6 @@ async def create_order(
         db,
         payload=payload,
         idempotency_key=idempotency_key,
+        ip=client_ip,
+        user_agent=request.headers.get("user-agent"),
     )

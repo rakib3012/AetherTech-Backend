@@ -24,6 +24,8 @@ if TYPE_CHECKING:
     from models.customer import CustomerProfile
     from models.order_history import OrderStatusHistory
     from models.order_item import OrderItem
+    from models.order_note import OrderNote
+    from models.order_return import OrderReturn
     from models.user import User
 
 
@@ -82,6 +84,8 @@ class Order(TimestampMixin, Base):
     delivery_reason: Mapped[str] = mapped_column(String(20), nullable=False)
     total: Mapped[Decimal] = mapped_column(Numeric(12, 2), nullable=False)
     payment_method: Mapped[str] = mapped_column(String(10), default="cod", nullable=False)
+    ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
     duplicate_of_id: Mapped[int | None] = mapped_column(
         ForeignKey("orders.id", ondelete="SET NULL"),
         index=True,
@@ -111,4 +115,16 @@ class Order(TimestampMixin, Base):
         back_populates="order",
         cascade="all, delete-orphan",
         order_by="OrderStatusHistory.id.asc()",
+    )
+    notes: Mapped[list[OrderNote]] = relationship(
+        "OrderNote",
+        back_populates="order",
+        cascade="all, delete-orphan",
+        order_by="OrderNote.id.asc()",
+    )
+    returns: Mapped[list[OrderReturn]] = relationship(
+        "OrderReturn",
+        back_populates="order",
+        cascade="all, delete-orphan",
+        order_by="OrderReturn.id.asc()",
     )

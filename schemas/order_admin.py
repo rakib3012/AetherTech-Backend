@@ -1,0 +1,262 @@
+"""Pydantic v2 schemas for admin order list, detail, transitions, notes and RMA."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+AdminOrderStatus = Literal[
+    "Pending",
+    "Confirmed",
+    "Hold",
+    "Sent to courier",
+    "Shipped",
+    "Delivered",
+    "Returned",
+    "Cancelled",
+    "Fake",
+]
+OrderReturnReason = Literal["doa", "wrong_item", "changed_mind", "warranty_claim", "other"]
+OrderReturnOutcome = Literal["replaced", "refunded", "rejected", "pending"]
+DeliveryZone = Literal["dhaka", "outside_dhaka"]
+
+
+def _clean_required_text(value: str, *, field_name: str) -> str:
+    cleaned = value.strip()
+    if not cleaned:
+        raise ValueError(f"{field_name} cannot be blank.")
+    return cleaned
+
+
+def _clean_optional_note(value: str | None) -> str | None:
+    if value is None:
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
+class AdminOrderListItem(BaseModel):
+    """Compact order row for the admin list."""
+
+    id: int
+    order_number: str
+    status: AdminOrderStatus
+    name: str
+    phone: str
+    district: str
+    thana: str
+    total: Decimal
+    payment_method: str
+    item_count: int
+    created_at: datetime
+
+
+class AdminOrderListResponse(BaseModel):
+    """Paginated admin order list with total count."""
+
+    items: list[AdminOrderListItem]
+    total: int
+    page: int
+    page_size: int
+
+
+class AdminOrderItemResponse(BaseModel):
+    """Immutable checkout-time item snapshot."""
+
+    id: int
+    variant_id: int
+    name: str
+    sku: str
+    attributes: dict[str, Any]
+    price: Decimal
+    qty: int
+    line_total: Decimal
+
+
+class AdminOrderNoteResponse(BaseModel):
+    """Internal staff note on an order."""
+
+    id: int
+    admin_id: int
+    admin_name: str
+    note: str
+    created_at: datetime
+
+
+class AdminOrderTimelineEntry(BaseModel):
+    """One status transition entry in the order timeline."""
+
+    id: int
+    from_status: str | None
+    to_status: str
+    admin_id: int | None
+    admin_name: str | None
+    note: str | None
+    created_at: datetime
+
+
+class AdminOrderReturnResponse(BaseModel):
+    """Minimal RMA record attached to an order item."""
+
+    id: int
+    order_item_id: int
+    item_name: str
+    item_sku: str
+    reason: OrderReturnReason
+    note: str | None
+    outcome: OrderReturnOutcome
+    created_by: int
+    created_by_name: str
+    restocked: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class AdminOrderDetailResponse(BaseModel):
+    """Full admin order detail with items, notes, timeline, RMA and allowed transitions."""
+
+    id: int
+    order_number: str
+    status: AdminOrderStatus
+    name: str
+    phone: str
+    district: str
+    thana: str
+    address: str
+    note: str | None
+    offers_opt_in: bool
+    subtotal: Decimal
+    discount: Decimal
+    delivery_charge: Decimal
+    delivery_reason: Literal["zone_rate", "product_rate", "free"]
+    total: Decimal
+    payment_method: str
+    ip: str | None
+    user_agent: str | None
+    duplicate_of_id: int | None
+    duplicate_of_order_number: str | None
+    created_at: datetime
+    updated_at: datetime
+    items: list[AdminOrderItemResponse]
+    notes: list[AdminOrderNoteResponse]
+    timeline: list[AdminOrderTimelineEntry]
+    returns: list[AdminOrderReturnResponse]
+    allowed_transitions: list[AdminOrderStatus]
+
+
+class AdminOrderStatusUpdateRequest(BaseModel):
+    """Target status and optional transition note."""
+
+    status: AdminOrderStatus
+    note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)
+
+
+class AdminOrderEditRequest(BaseModel):
+    """Limited edit payload for admin order detail."""
+
+    name: str | None = Field(default=None, max_length=120)
+    phone: str | None = Field(default=None, max_length=20)
+    district: str | None = Field(default=None, max_length=120)
+    thana: str | None = Field(default=None, max_length=120)
+    address: str | None = Field(default=None, max_length=1000)
+    note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)
+
+
+class AdminOrderNoteCreateRequest(BaseModel):
+    """New internal note text."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    note: str = Field(min_length=1, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str) -> str:
+        return _clean_required_text(value, field_name="Note")
+
+
+class AdminOrderReturnCreateRequest(BaseModel):
+    """Create a minimal RMA record without changing order status."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    order_item_id: int = Field(ge=1)
+    reason: OrderReturnReason
+    note: str | None = Field(default=None, max_length=1000)
+    outcome: OrderReturnOutcome = "pending"
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)
+
+
+class AdminOrderReturnUpdateRequest(BaseModel):
+    """Edit reason, note or outcome of an existing RMA record."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    reason: OrderReturnReason | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    outcome: OrderReturnOutcome | None = None
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)
+
+
+class AdminOrderCustomItemRequest(BaseModel):
+    """Variant and quantity for staff-created custom orders."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    variant_id: int = Field(ge=1)
+    quantity: int = Field(ge=1, le=999)
+
+
+class AdminOrderCustomCreateRequest(BaseModel):
+    """Staff-created COD order; totals are still computed by the server."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(min_length=2, max_length=120)
+    phone: str = Field(min_length=11, max_length=20)
+    district: str = Field(min_length=1, max_length=120)
+    thana: str = Field(min_length=1, max_length=120)
+    address: str = Field(min_length=1, max_length=1000)
+    note: str | None = Field(default=None, max_length=1000)
+    delivery_zone: DeliveryZone
+    items: list[AdminOrderCustomItemRequest] = Field(min_length=1, max_length=100)
+    offers_opt_in: bool = False
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Name must be at least 2 characters long.")
+        return cleaned
+
+    @field_validator("district", "thana", "address")
+    @classmethod
+    def clean_location(cls, value: str) -> str:
+        return _clean_required_text(value, field_name="This field")
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)

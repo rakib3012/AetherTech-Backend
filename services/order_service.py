@@ -92,6 +92,8 @@ async def create_public_order(
     *,
     payload: OrderCreateRequest,
     idempotency_key: str,
+    ip: str | None = None,
+    user_agent: str | None = None,
 ) -> OrderCreateResponse:
     """Create a guest COD order atomically and retain its first response for replay."""
     normalized_phone = normalize_bd_phone(payload.phone)
@@ -241,6 +243,8 @@ async def create_public_order(
             delivery_reason=cart.delivery_reason,
             total=cart.total,
             payment_method="cod",
+            ip=ip,
+            user_agent=user_agent,
             duplicate_of_id=latest_duplicate.id if latest_duplicate is not None else None,
         )
         await order_repository.create_order(db, order)

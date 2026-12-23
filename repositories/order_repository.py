@@ -4,18 +4,22 @@ from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import Select, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from models.admin import AdminUser
 from models.base import utc_now
 from models.customer import CustomerProfile
 from models.idempotency import IdempotencyKey
 from models.order import Order
 from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
+from models.order_note import OrderNote
+from models.order_return import OrderReturn
 from models.product_variant import ProductVariant
+from models.stock_ledger import StockLedger
 
 
 async def get_idempotency_key(db: AsyncSession, key: str) -> IdempotencyKey | None:
@@ -158,3 +162,241 @@ async def create_status_history(
     db.add(history)
     await db.flush()
     return history
+
+
+def _escape_like(value: str) -> str:
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
+def _apply_admin_order_filters(
+    stmt: Select[Any],
+    *,
+    status: str | None,
+    search: str | None,
+    product_id: int | None,
+    ids: Sequence[int] | None,
+) -> Select[Any]:
+    stmt = stmt.where(Order.deleted_at.is_(None))
+    if status:
+        stmt = stmt.where(Order.status == status)
+    if ids is not None:
+        unique_ids = sorted(set(ids))
+        if not unique_ids:
+            return stmt.where(Order.id.in_([]))
+        stmt = stmt.where(Order.id.in_(unique_ids))
+    if product_id is not None:
+        product_order_ids = (
+            select(OrderItem.order_id)
+            .join(ProductVariant, ProductVariant.id == OrderItem.variant_id)
+            .where(ProductVariant.product_id == product_id)
+        )
+        stmt = stmt.where(Order.id.in_(product_order_ids))
+    if search:
+        pattern = f"%{_escape_like(search.strip())}%"
+        stmt = stmt.where(
+            or_(
+                Order.order_number.ilike(pattern, escape="\\"),
+                Order.name.ilike(pattern, escape="\\"),
+                Order.phone.ilike(pattern, escape="\\"),
+            )
+        )
+    return stmt
+
+
+async def list_admin_orders(
+    db: AsyncSession,
+    *,
+    page: int,
+    page_size: int,
+    status: str | None = None,
+    search: str | None = None,
+    product_id: int | None = None,
+) -> tuple[list[tuple[Order, int]], int]:
+    """Return paginated non-deleted orders with item counts and total count."""
+    item_count = (
+        select(func.count(OrderItem.id))
+        .where(OrderItem.order_id == Order.id)
+        .correlate(Order)
+        .scalar_subquery()
+    )
+    stmt = _apply_admin_order_filters(
+        select(Order, item_count.label("item_count")),
+        status=status,
+        search=search,
+        product_id=product_id,
+        ids=None,
+    )
+    count_stmt = _apply_admin_order_filters(
+        select(func.count(Order.id)),
+        status=status,
+        search=search,
+        product_id=product_id,
+        ids=None,
+    )
+    total = int((await db.scalar(count_stmt)) or 0)
+    rows = (
+        await db.execute(
+            stmt.order_by(Order.created_at.desc(), Order.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return [(row[0], int(row[1])) for row in rows], total
+
+
+async def list_admin_orders_for_export(
+    db: AsyncSession,
+    *,
+    status: str | None = None,
+    search: str | None = None,
+    product_id: int | None = None,
+    ids: Sequence[int] | None = None,
+    limit: int = 5000,
+) -> list[Order]:
+    """Return filtered non-deleted orders for CSV export (bounded)."""
+    stmt = _apply_admin_order_filters(
+        select(Order),
+        status=status,
+        search=search,
+        product_id=product_id,
+        ids=ids,
+    )
+    scalars = await db.scalars(
+        stmt.order_by(Order.created_at.desc(), Order.id.desc()).limit(limit)
+    )
+    return list(scalars.all())
+
+
+async def get_order_id_by_number(db: AsyncSession, order_number: str) -> int | None:
+    """Return an order id if the order number is already in use."""
+    return await db.scalar(select(Order.id).where(Order.order_number == order_number))
+
+
+async def get_order_by_id(
+    db: AsyncSession,
+    order_id: int,
+    *,
+    for_update: bool = False,
+    include_deleted: bool = False,
+) -> Order | None:
+    """Fetch one order, optionally locking it for an admin state transition."""
+    stmt = select(Order).where(Order.id == order_id)
+    if not include_deleted:
+        stmt = stmt.where(Order.deleted_at.is_(None))
+    if for_update:
+        stmt = stmt.with_for_update()
+    return await db.scalar(stmt)
+
+
+async def get_order_items(db: AsyncSession, order_id: int) -> list[OrderItem]:
+    """Return the immutable item snapshots for one order."""
+    scalars = await db.scalars(
+        select(OrderItem).where(OrderItem.order_id == order_id).order_by(OrderItem.id.asc())
+    )
+    return list(scalars.all())
+
+
+async def get_order_item(db: AsyncSession, *, order_id: int, item_id: int) -> OrderItem | None:
+    """Fetch one order item belonging to an order."""
+    return await db.scalar(
+        select(OrderItem).where(OrderItem.id == item_id, OrderItem.order_id == order_id)
+    )
+
+
+async def get_order_history_rows(
+    db: AsyncSession,
+    order_id: int,
+) -> list[tuple[OrderStatusHistory, str | None]]:
+    """Return status history joined with the acting admin's name."""
+    rows = (
+        await db.execute(
+            select(OrderStatusHistory, AdminUser.name)
+            .outerjoin(AdminUser, AdminUser.id == OrderStatusHistory.admin_id)
+            .where(OrderStatusHistory.order_id == order_id)
+            .order_by(OrderStatusHistory.created_at.asc(), OrderStatusHistory.id.asc())
+        )
+    ).all()
+    return [(row[0], row[1]) for row in rows]
+
+
+async def get_order_notes_rows(
+    db: AsyncSession,
+    order_id: int,
+) -> list[tuple[OrderNote, str]]:
+    """Return internal order notes joined with author names."""
+    rows = (
+        await db.execute(
+            select(OrderNote, AdminUser.name)
+            .join(AdminUser, AdminUser.id == OrderNote.admin_id)
+            .where(OrderNote.order_id == order_id)
+            .order_by(OrderNote.created_at.asc(), OrderNote.id.asc())
+        )
+    ).all()
+    return [(row[0], str(row[1])) for row in rows]
+
+
+async def get_order_returns_rows(
+    db: AsyncSession,
+    order_id: int,
+) -> list[tuple[OrderReturn, str, OrderItem]]:
+    """Return RMA records with creator names and affected order item snapshots."""
+    rows = (
+        await db.execute(
+            select(OrderReturn, AdminUser.name, OrderItem)
+            .join(AdminUser, AdminUser.id == OrderReturn.created_by)
+            .join(OrderItem, OrderItem.id == OrderReturn.order_item_id)
+            .where(OrderReturn.order_id == order_id)
+            .order_by(OrderReturn.created_at.asc(), OrderReturn.id.asc())
+        )
+    ).all()
+    return [(row[0], str(row[1]), row[2]) for row in rows]
+
+
+async def get_order_return(
+    db: AsyncSession,
+    *,
+    order_id: int,
+    return_id: int,
+    for_update: bool = False,
+) -> OrderReturn | None:
+    """Fetch one RMA record belonging to an order."""
+    stmt = select(OrderReturn).where(
+        OrderReturn.id == return_id,
+        OrderReturn.order_id == order_id,
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return await db.scalar(stmt)
+
+
+async def create_order_note(db: AsyncSession, note: OrderNote) -> OrderNote:
+    """Persist an internal order note."""
+    db.add(note)
+    await db.flush()
+    return note
+
+
+async def create_order_return(db: AsyncSession, record: OrderReturn) -> OrderReturn:
+    """Persist a minimal RMA record."""
+    db.add(record)
+    await db.flush()
+    return record
+
+
+async def get_restocked_approval_ids(
+    db: AsyncSession,
+    *,
+    order_id: int,
+    approval_ids: Sequence[int],
+) -> set[int]:
+    """Return RMA ids whose return restock ledger entry already exists."""
+    if not approval_ids:
+        return set()
+    scalars = await db.scalars(
+        select(StockLedger.approval_id).where(
+            StockLedger.order_id == order_id,
+            StockLedger.reason == "return_restock",
+            StockLedger.approval_id.in_(list(approval_ids)),
+        )
+    )
+    return {int(value) for value in scalars.all() if value is not None}
