@@ -44,7 +44,37 @@ DEFAULT_SOFT_LOCK_RESERVE_WINDOW_MINUTES = 120
 DEFAULT_SOFT_LOCK_LOW_STOCK_THRESHOLD = 3
 SETTING_DUPLICATE_ORDER_WINDOW_HOURS = "duplicate_order_window_hours"
 DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS = 24
+DEFAULT_DELIVERY_RATE_DHAKA = "60.00"
+DEFAULT_DELIVERY_RATE_OUTSIDE_DHAKA = "120.00"
 DEFAULT_FREE_DELIVERY_THRESHOLD = "2000.00"
+
+SETTING_ANNOUNCEMENT_BAR_ENABLED = "announcement_bar_enabled"
+SETTING_ANNOUNCEMENT_BAR_TEXT = "announcement_bar_text"
+SETTING_CONTACT_PHONE = "contact_phone"
+SETTING_CONTACT_WHATSAPP = "contact_whatsapp"
+SETTING_CONTACT_EMAIL = "contact_email"
+SETTING_WHATSAPP_ORDER_TEMPLATE = "whatsapp_order_template"
+SETTING_WHATSAPP_SUPPORT_TEMPLATE = "whatsapp_support_template"
+
+DEFAULT_ANNOUNCEMENT_BAR_ENABLED = False
+DEFAULT_ANNOUNCEMENT_BAR_TEXT = ""
+DEFAULT_CONTACT_PHONE = ""
+DEFAULT_CONTACT_WHATSAPP = ""
+DEFAULT_CONTACT_EMAIL = ""
+DEFAULT_WHATSAPP_ORDER_TEMPLATE = "Hello, I would like to order {product_name} ({price})."
+DEFAULT_WHATSAPP_SUPPORT_TEMPLATE = "Hello AetherTech, I need help with my order."
+
+ALL_ORDER_STATUSES: tuple[str, ...] = (
+    "Pending",
+    "Confirmed",
+    "Hold",
+    "Cancelled",
+    "Fake",
+    "Sent to courier",
+    "Shipped",
+    "Delivered",
+    "Returned",
+)
 
 STOCK_LEDGER_REASONS: tuple[str, ...] = (
     "initial_stock",

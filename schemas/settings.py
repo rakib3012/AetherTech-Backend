@@ -1,0 +1,115 @@
+"""Pydantic v2 schemas for public and admin shop settings (T14)."""
+
+from __future__ import annotations
+
+import re
+from decimal import Decimal
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+_BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+class PublicSettingsResponse(BaseModel):
+    """Safe public subset of shop settings exposed to the storefront."""
+
+    announcement_bar_enabled: bool
+    announcement_bar_text: str
+    contact_phone: str
+    contact_whatsapp: str
+    contact_email: str
+    whatsapp_order_template: str
+    whatsapp_support_template: str
+    delivery_rate_dhaka: Decimal | None
+    delivery_rate_outside_dhaka: Decimal | None
+    free_delivery_threshold: Decimal
+
+
+class AdminSettingsResponse(PublicSettingsResponse):
+    """Full M1 shop settings returned to Super Admin."""
+
+    soft_lock_reserve_window_minutes: int
+    soft_lock_low_stock_threshold: int
+    duplicate_order_window_hours: int
+
+
+class AdminSettingsUpdateRequest(BaseModel):
+    """Partial update payload for M1 shop settings (Super Admin only)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    announcement_bar_enabled: bool | None = None
+    announcement_bar_text: str | None = Field(default=None, max_length=300)
+    contact_phone: str | None = Field(default=None, max_length=40)
+    contact_whatsapp: str | None = Field(default=None, max_length=40)
+    contact_email: str | None = Field(default=None, max_length=160)
+    whatsapp_order_template: str | None = Field(default=None, max_length=1000)
+    whatsapp_support_template: str | None = Field(default=None, max_length=1000)
+    delivery_rate_dhaka: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0.00"),
+        max_digits=12,
+        decimal_places=2,
+    )
+    delivery_rate_outside_dhaka: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0.00"),
+        max_digits=12,
+        decimal_places=2,
+    )
+    free_delivery_threshold: Decimal | None = Field(
+        default=None,
+        ge=Decimal("0.00"),
+        max_digits=12,
+        decimal_places=2,
+    )
+    soft_lock_reserve_window_minutes: int | None = Field(default=None, ge=1, le=1440)
+    soft_lock_low_stock_threshold: int | None = Field(default=None, ge=0, le=1000)
+    duplicate_order_window_hours: int | None = Field(default=None, ge=1, le=720)
+
+    @field_validator(
+        "announcement_bar_text",
+        "contact_phone",
+        "contact_whatsapp",
+        "whatsapp_order_template",
+        "whatsapp_support_template",
+    )
+    @classmethod
+    def _strip_text(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        return value.strip()
+
+    @field_validator("contact_email")
+    @classmethod
+    def _validate_contact_email(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if cleaned and not _BASIC_EMAIL_RE.match(cleaned):
+            raise ValueError("Enter a valid email address or leave blank.")
+        return cleaned
+
+    @field_validator(
+        "soft_lock_reserve_window_minutes",
+        "soft_lock_low_stock_threshold",
+        "duplicate_order_window_hours",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_for_int(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Must be an integer, not a boolean.")
+        return value
+
+    @field_validator(
+        "delivery_rate_dhaka",
+        "delivery_rate_outside_dhaka",
+        "free_delivery_threshold",
+        mode="before",
+    )
+    @classmethod
+    def _reject_bool_for_decimal(cls, value: object) -> object:
+        if isinstance(value, bool):
+            raise ValueError("Must be a decimal number, not a boolean.")
+        return value

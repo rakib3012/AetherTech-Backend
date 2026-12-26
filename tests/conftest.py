@@ -35,7 +35,7 @@ from main import create_app  # noqa: E402
 from models import Base  # noqa: E402
 from models.admin import AdminUser  # noqa: E402
 from models.user import User  # noqa: E402
-from services import auth_service  # noqa: E402
+from services import auth_service, settings_service  # noqa: E402
 
 
 @pytest.fixture(scope="session")
@@ -108,6 +108,7 @@ async def client(
 ) -> AsyncGenerator[AsyncClient]:
     """Create an async httpx client wired to the test AsyncSession and settings."""
     rate_limiter.reset()
+    settings_service.invalidate_settings_cache()
     app = create_app()
 
     async def _override_get_db() -> AsyncGenerator[AsyncSession]:
@@ -120,6 +121,7 @@ async def client(
         yield async_client
     app.dependency_overrides.clear()
     rate_limiter.reset()
+    settings_service.invalidate_settings_cache()
 
 
 async def make_customer(

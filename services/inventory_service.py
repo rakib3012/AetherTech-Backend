@@ -64,6 +64,7 @@ from schemas.inventory import (
     SyncSkusReportResponse,
 )
 from services.auth_service import get_admin_permissions
+from services.settings_service import invalidate_settings_cache
 from utils.helpers import log_json_event
 from utils.phone import normalize_bd_phone
 
@@ -1434,6 +1435,7 @@ async def update_inventory_settings(
         await db.rollback()
         raise
 
+    invalidate_settings_cache()
     log_json_event(
         logger,
         "inventory_settings.updated",

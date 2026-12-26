@@ -9,9 +9,11 @@ from api.v1.admin import categories as admin_categories
 from api.v1.admin import cms as admin_cms
 from api.v1.admin import collections as admin_collections
 from api.v1.admin import coupons as admin_coupons
+from api.v1.admin import dashboard as admin_dashboard
 from api.v1.admin import inventory as admin_inventory
 from api.v1.admin import orders as admin_orders
 from api.v1.admin import products as admin_products
+from api.v1.admin import settings as admin_settings
 from api.v1.admin import users as admin_users
 from api.v1.endpoints import (
     attributes,
@@ -24,6 +26,7 @@ from api.v1.endpoints import (
     customer,
     orders,
     products,
+    settings,
 )
 
 api_router = APIRouter()
@@ -37,6 +40,7 @@ api_router.include_router(products.router)
 api_router.include_router(cart.router)
 api_router.include_router(orders.router)
 api_router.include_router(cms.router)
+api_router.include_router(settings.router)
 api_router.include_router(admin_auth.router)
 api_router.include_router(admin_users.router)
 api_router.include_router(admin_categories.router)
@@ -48,3 +52,5 @@ api_router.include_router(admin_inventory.router)
 api_router.include_router(admin_orders.router)
 api_router.include_router(admin_coupons.router)
 api_router.include_router(admin_cms.router)
+api_router.include_router(admin_dashboard.router)
+api_router.include_router(admin_settings.router)
