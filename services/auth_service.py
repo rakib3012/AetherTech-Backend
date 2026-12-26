@@ -247,6 +247,50 @@ async def logout_customer(db: AsyncSession, *, jti: str, user_id: int, ip: str) 
     log_json_event(logger, "customer.logged_out", user_id=user_id, ip=ip)
 
 
+async def update_customer_profile(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    name: str,
+    email: str | None,
+    ip: str,
+) -> User:
+    """Update a logged-in customer's name and optional email (phone is immutable)."""
+    user = await user_repository.get_user_by_id(db, user_id)
+    if user is None or not user.is_active:
+        raise AuthenticationError("Account is inactive or unavailable.")
+
+    if email is not None and email != user.email:
+        existing = await user_repository.get_user_by_email(db, email)
+        if existing is not None and existing.id != user.id:
+            raise ConflictError(
+                "An account with this email already exists.",
+                field_errors={"email": "Email is already registered."},
+            )
+
+    try:
+        await user_repository.update_user_profile(db, user=user, name=name, email=email)
+        await db.commit()
+    except IntegrityError as exc:
+        await db.rollback()
+        raise ConflictError(
+            "An account with this email already exists.",
+            field_errors={"email": "Email is already registered."},
+        ) from exc
+    except Exception:
+        await db.rollback()
+        raise
+
+    log_json_event(
+        logger,
+        "customer.profile_updated",
+        user_id=user.id,
+        phone=mask_phone(user.phone),
+        ip=ip,
+    )
+    return user
+
+
 async def get_admin_permissions(db: AsyncSession, role: str) -> list[str]:
     """Resolve DB permissions for an admin role, falling back to static policy map."""
     db_perms = await admin_repository.get_permissions_for_role(db, role)

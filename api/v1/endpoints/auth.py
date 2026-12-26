@@ -21,6 +21,7 @@ from core.security import generate_csrf_token, rate_limiter
 from schemas.auth import (
     CustomerAuthResponse,
     CustomerLoginRequest,
+    CustomerProfileUpdateRequest,
     CustomerRegisterRequest,
     CustomerResponse,
 )
@@ -187,3 +188,26 @@ async def me(
 ) -> CustomerResponse:
     """Return the currently authenticated customer's profile."""
     return CustomerResponse.model_validate(principal.user)
+
+
+@router.patch(
+    "/me",
+    response_model=CustomerResponse,
+    dependencies=[Depends(require_customer_csrf)],
+)
+async def update_me(
+    payload: CustomerProfileUpdateRequest,
+    request: Request,
+    principal: Annotated[CustomerSessionContext, Depends(get_current_customer)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> CustomerResponse:
+    """Update the authenticated customer's name and optional email (phone immutable)."""
+    updated = await auth_service.update_customer_profile(
+        db,
+        user_id=principal.user.id,
+        name=payload.name,
+        email=payload.email,
+        ip=get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS),
+    )
+    return CustomerResponse.model_validate(updated)

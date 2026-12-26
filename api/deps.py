@@ -69,6 +69,24 @@ async def get_current_customer(
     return await auth_service.authenticate_customer_session(db, token=token, settings=settings)
 
 
+async def get_optional_current_customer(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> CustomerSessionContext | None:
+    """Return the authenticated customer if present and valid; otherwise None.
+
+    Never reads admin cookies and never blocks guest storefront requests.
+    """
+    token = request.cookies.get(CUSTOMER_AUTH_COOKIE)
+    if not token:
+        return None
+    try:
+        return await auth_service.authenticate_customer_session(db, token=token, settings=settings)
+    except AuthenticationError:
+        return None
+
+
 async def get_current_admin(
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],

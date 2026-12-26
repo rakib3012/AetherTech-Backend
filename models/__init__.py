@@ -1,5 +1,6 @@
 """ORM model exports for Alembic metadata discovery."""
 
+from models.address import Address
 from models.admin import AdminUser
 from models.admin_session import AdminSession
 from models.attribute import AttributeDef
@@ -28,6 +29,7 @@ from models.stock_reservation import StockReservation
 from models.user import User
 
 __all__ = [
+    "Address",
     "AdminSession",
     "AdminUser",
     "AttributeDef",

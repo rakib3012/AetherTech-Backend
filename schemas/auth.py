@@ -80,6 +80,28 @@ class CustomerResponse(BaseModel):
     created_at: datetime
 
 
+class CustomerProfileUpdateRequest(BaseModel):
+    """Customer profile update payload (phone is immutable)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(..., min_length=2, max_length=120)
+    email: str | None = Field(default=None, max_length=255)
+
+    @field_validator("name")
+    @classmethod
+    def clean_name(cls, value: str) -> str:
+        cleaned = value.strip()
+        if len(cleaned) < 2:
+            raise ValueError("Name must be at least 2 characters long.")
+        return cleaned
+
+    @field_validator("email")
+    @classmethod
+    def clean_email(cls, value: str | None) -> str | None:
+        return _normalize_optional_email(value)
+
+
 class CustomerAuthResponse(BaseModel):
     """Customer login/register response."""
 

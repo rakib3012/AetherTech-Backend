@@ -12,6 +12,7 @@ from core.constants import TRUST_LEVEL_NEW
 from models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from models.address import Address
     from models.customer_session import CustomerSession
 
 
@@ -48,4 +49,10 @@ class User(TimestampMixin, Base):
         "CustomerSession",
         back_populates="user",
         cascade="all, delete-orphan",
+    )
+    addresses: Mapped[list[Address]] = relationship(
+        "Address",
+        back_populates="user",
+        cascade="all, delete-orphan",
+        order_by="Address.id.asc()",
     )

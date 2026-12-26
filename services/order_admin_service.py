@@ -65,6 +65,7 @@ from schemas.order_admin import (
 )
 from schemas.storefront import CartValidateRequest, CartValidationItem
 from services.auth_service import get_admin_permissions
+from services.customer_service import CANCEL_REQUEST_NOTE_PREFIX
 from services.inventory_service import (
     OrderStockItem,
     approve_return_restock_for_order,
@@ -191,6 +192,16 @@ async def _build_detail(
         )
         duplicate_order_number = duplicate.order_number if duplicate is not None else None
 
+    cancel_request_note: str | None = None
+    for entry, _ in reversed(history_rows):
+        if (
+            entry.admin_id is None
+            and entry.note is not None
+            and entry.note.startswith(CANCEL_REQUEST_NOTE_PREFIX)
+        ):
+            cancel_request_note = entry.note
+            break
+
     return AdminOrderDetailResponse(
         id=order.id,
         order_number=order.order_number,
@@ -270,6 +281,8 @@ async def _build_detail(
             for record, creator_name, item in return_rows
         ],
         allowed_transitions=_allowed_transitions(perms, order),
+        cancel_requested=cancel_request_note is not None,
+        cancel_request_note=cancel_request_note,
     )
 
 
@@ -304,6 +317,11 @@ async def list_admin_orders(
         search=search,
         product_id=product_id,
     )
+    cancel_requested_ids = await order_repository.get_cancel_requested_order_ids(
+        db,
+        [order.id for order, _ in rows],
+        note_prefix=CANCEL_REQUEST_NOTE_PREFIX,
+    )
     return AdminOrderListResponse(
         items=[
             AdminOrderListItem(
@@ -317,6 +335,7 @@ async def list_admin_orders(
                 total=order.total,
                 payment_method=order.payment_method,
                 item_count=item_count,
+                cancel_requested=order.id in cancel_requested_ids,
                 created_at=order.created_at,
             )
             for order, item_count in rows

@@ -92,6 +92,7 @@ async def create_public_order(
     *,
     payload: OrderCreateRequest,
     idempotency_key: str,
+    user_id: int | None = None,
     ip: str | None = None,
     user_agent: str | None = None,
 ) -> OrderCreateResponse:
@@ -229,7 +230,7 @@ async def create_public_order(
             order_number=_new_order_number(),
             status="Pending",
             customer_profile_id=profile.id,
-            user_id=None,
+            user_id=user_id,
             name=payload.name,
             phone=normalized_phone,
             district=payload.district,

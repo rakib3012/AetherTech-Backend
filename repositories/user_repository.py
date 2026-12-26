@@ -44,6 +44,20 @@ async def create_user(
     return user
 
 
+async def update_user_profile(
+    db: AsyncSession,
+    *,
+    user: User,
+    name: str,
+    email: str | None,
+) -> User:
+    """Update editable customer profile fields and flush."""
+    user.name = name
+    user.email = email
+    await db.flush()
+    return user
+
+
 async def create_customer_session(
     db: AsyncSession,
     *,

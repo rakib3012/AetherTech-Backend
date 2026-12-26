@@ -5,11 +5,13 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Request, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from api.deps import get_optional_current_customer
 from core.config import Settings, get_settings
 from core.constants import REGISTER_RATE_LIMIT_MAX_ATTEMPTS, REGISTER_RATE_LIMIT_WINDOW_SECONDS
 from core.database import get_db
 from core.security import rate_limiter
 from schemas.order import OrderCreateRequest, OrderCreateResponse
+from services.auth_service import CustomerSessionContext
 from services.order_service import create_public_order
 from utils.helpers import get_client_ip
 
@@ -26,8 +28,9 @@ async def create_order(
         str,
         Header(alias="Idempotency-Key", min_length=1, max_length=200),
     ],
+    customer: Annotated[CustomerSessionContext | None, Depends(get_optional_current_customer)],
 ) -> OrderCreateResponse:
-    """Create a guest COD order with server-owned totals and idempotent replay."""
+    """Create a COD order with server-owned totals and idempotent replay."""
     client_ip = get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS)
     rate_limiter.check(
         f"checkout:{client_ip}",
@@ -38,6 +41,7 @@ async def create_order(
         db,
         payload=payload,
         idempotency_key=idempotency_key,
+        user_id=customer.user.id if customer is not None else None,
         ip=client_ip,
         user_agent=request.headers.get("user-agent"),
     )

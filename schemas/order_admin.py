@@ -51,6 +51,7 @@ class AdminOrderListItem(BaseModel):
     total: Decimal
     payment_method: str
     item_count: int
+    cancel_requested: bool = False
     created_at: datetime
 
 
@@ -145,6 +146,8 @@ class AdminOrderDetailResponse(BaseModel):
     timeline: list[AdminOrderTimelineEntry]
     returns: list[AdminOrderReturnResponse]
     allowed_transitions: list[AdminOrderStatus]
+    cancel_requested: bool = False
+    cancel_request_note: str | None = None
 
 
 class AdminOrderStatusUpdateRequest(BaseModel):

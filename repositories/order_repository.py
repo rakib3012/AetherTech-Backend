@@ -400,3 +400,85 @@ async def get_restocked_approval_ids(
         )
     )
     return {int(value) for value in scalars.all() if value is not None}
+
+
+async def list_customer_orders(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    page: int,
+    page_size: int,
+) -> tuple[list[tuple[Order, int]], int]:
+    """Return paginated non-deleted orders strictly owned by a logged-in customer."""
+    item_count = (
+        select(func.count(OrderItem.id))
+        .where(OrderItem.order_id == Order.id)
+        .correlate(Order)
+        .scalar_subquery()
+    )
+    base_filter = (Order.user_id == user_id, Order.deleted_at.is_(None))
+    total = int((await db.scalar(select(func.count(Order.id)).where(*base_filter))) or 0)
+    rows = (
+        await db.execute(
+            select(Order, item_count.label("item_count"))
+            .where(*base_filter)
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .offset((page - 1) * page_size)
+            .limit(page_size)
+        )
+    ).all()
+    return [(row[0], int(row[1])) for row in rows], total
+
+
+async def get_customer_order_by_number(
+    db: AsyncSession,
+    *,
+    user_id: int,
+    order_number: str,
+    for_update: bool = False,
+) -> Order | None:
+    """Fetch a non-deleted order strictly scoped to its owning logged-in customer."""
+    stmt = select(Order).where(
+        Order.user_id == user_id,
+        Order.order_number == order_number,
+        Order.deleted_at.is_(None),
+    )
+    if for_update:
+        stmt = stmt.with_for_update()
+    return await db.scalar(stmt)
+
+
+async def get_order_history_entries(
+    db: AsyncSession,
+    order_id: int,
+) -> list[OrderStatusHistory]:
+    """Return status history entries for an order in chronological order."""
+    scalars = await db.scalars(
+        select(OrderStatusHistory)
+        .where(OrderStatusHistory.order_id == order_id)
+        .order_by(OrderStatusHistory.created_at.asc(), OrderStatusHistory.id.asc())
+    )
+    return list(scalars.all())
+
+
+async def get_cancel_requested_order_ids(
+    db: AsyncSession,
+    order_ids: Sequence[int],
+    *,
+    note_prefix: str = "Customer cancel request",
+) -> set[int]:
+    """Return order ids that have a customer-authored cancel request in status history."""
+    unique_ids = sorted(set(order_ids))
+    if not unique_ids:
+        return set()
+    pattern = f"{_escape_like(note_prefix)}%"
+    scalars = await db.scalars(
+        select(OrderStatusHistory.order_id)
+        .where(
+            OrderStatusHistory.order_id.in_(unique_ids),
+            OrderStatusHistory.admin_id.is_(None),
+            OrderStatusHistory.note.like(pattern, escape="\\"),
+        )
+        .distinct()
+    )
+    return {int(order_id) for order_id in scalars.all()}

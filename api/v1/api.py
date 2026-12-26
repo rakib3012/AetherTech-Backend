@@ -18,12 +18,14 @@ from api.v1.endpoints import (
     cart,
     categories,
     collections,
+    customer,
     orders,
     products,
 )
 
 api_router = APIRouter()
 api_router.include_router(auth.router)
+api_router.include_router(customer.router)
 api_router.include_router(categories.router)
 api_router.include_router(brands.router)
 api_router.include_router(attributes.router)
