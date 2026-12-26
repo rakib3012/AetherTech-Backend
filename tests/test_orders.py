@@ -8,6 +8,7 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.security import rate_limiter
 from models.category import Category
 from models.customer import CustomerProfile
 from models.order import Order
@@ -250,8 +251,9 @@ async def test_checkout_rejects_coupon_and_uses_register_rate_limit(
     db_session: AsyncSession,
 ) -> None:
     product = await _make_product(db_session, slug="rate-limited", stock=100, offer_price=None)
+    variant_id = product.variants[0].id
     await db_session.commit()
-    payload = _checkout_payload(product.variants[0].id)
+    payload = _checkout_payload(variant_id)
     payload["coupon_code"] = "NOT-SUPPORTED"
 
     rejected = await client.post(
@@ -260,13 +262,14 @@ async def test_checkout_rejects_coupon_and_uses_register_rate_limit(
         json=payload,
     )
     assert rejected.status_code == 422
+    rate_limiter.reset()
 
     for index in range(5):
         response = await client.post(
             "/api/v1/orders",
             headers={"Idempotency-Key": f"rate-limit-key-{index}"},
             json=_checkout_payload(
-                product.variants[0].id,
+                variant_id,
                 phone=f"0174444444{index}",
             ),
         )
@@ -275,7 +278,7 @@ async def test_checkout_rejects_coupon_and_uses_register_rate_limit(
     limited = await client.post(
         "/api/v1/orders",
         headers={"Idempotency-Key": "rate-limit-key-over"},
-        json=_checkout_payload(product.variants[0].id, phone="01755555555"),
+        json=_checkout_payload(variant_id, phone="01755555555"),
     )
     assert limited.status_code == 429
 

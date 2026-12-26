@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from decimal import Decimal
 from typing import Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from models.address import Address
 from models.order_history import OrderStatusHistory
-from repositories import address_repository, order_repository
+from repositories import address_repository, coupon_repository, order_repository
 from schemas.customer import (
     AddressCreateRequest,
     AddressResponse,
@@ -203,6 +204,11 @@ async def get_customer_order_detail(
 
     items = await order_repository.get_order_items(db, order.id)
     history = await order_repository.get_order_history_entries(db, order.id)
+    coupon_redemption = await coupon_repository.get_order_coupon_redemption(db, order.id)
+    coupon_code = coupon_redemption[0] if coupon_redemption is not None else None
+    coupon_discount = (
+        coupon_redemption[1] if coupon_redemption is not None else Decimal("0.00")
+    )
     cancel_requested = any(_is_cancel_request_entry(entry) for entry in history)
     can_request_cancel = order.status in _CANCELLABLE_ORDER_STATUSES and not cancel_requested
 
@@ -218,6 +224,8 @@ async def get_customer_order_detail(
         note=order.note,
         subtotal=order.subtotal,
         discount=order.discount,
+        coupon_code=coupon_code,
+        coupon_discount=coupon_discount,
         delivery_charge=order.delivery_charge,
         delivery_reason=cast(
             Literal["zone_rate", "product_rate", "free"],

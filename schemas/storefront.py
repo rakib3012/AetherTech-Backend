@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from schemas.product import ProductSeoSchema
 
@@ -67,6 +67,15 @@ class CartValidateRequest(BaseModel):
 
     delivery_zone: Literal["dhaka", "outside_dhaka"]
     items: list[CartValidationItem] = Field(min_length=1, max_length=100)
+    coupon_code: str | None = Field(default=None, max_length=60)
+
+    @field_validator("coupon_code")
+    @classmethod
+    def clean_coupon_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        return cleaned or None
 
 
 class CartValidatedItem(BaseModel):
@@ -92,6 +101,8 @@ class CartValidateResponse(BaseModel):
     items: list[CartValidatedItem]
     subtotal: Decimal
     discount: Decimal
+    coupon_code: str | None = None
+    coupon_discount: Decimal = Decimal("0.00")
     delivery_charge: Decimal
     delivery_reason: Literal["zone_rate", "product_rate", "free"]
     total: Decimal

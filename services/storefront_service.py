@@ -23,6 +23,7 @@ from schemas.storefront import (
     PublicProductImage,
     PublicProductVariant,
 )
+from services.coupon_service import evaluate_coupon_discount
 from services.inventory_service import get_available_stock_map
 
 MONEY_ZERO = Decimal("0.00")
@@ -223,13 +224,28 @@ async def validate_cart(
     else:
         delivery_charge, delivery_reason = MONEY_ZERO, "free"
 
+    coupon_code_applied: str | None = None
+    coupon_discount = MONEY_ZERO
+    if payload.coupon_code is not None:
+        subtotal_after_offers = (subtotal - discount).quantize(MONEY_QUANTUM)
+        coupon, coupon_discount = await evaluate_coupon_discount(
+            db,
+            code=payload.coupon_code,
+            subtotal_after_offers=subtotal_after_offers,
+            for_update=False,
+        )
+        coupon_code_applied = coupon.code
+        discount = min(subtotal, discount + coupon_discount).quantize(MONEY_QUANTUM)
+
     return CartValidateResponse(
         items=response_items,
         subtotal=subtotal.quantize(MONEY_QUANTUM),
         discount=discount.quantize(MONEY_QUANTUM),
+        coupon_code=coupon_code_applied,
+        coupon_discount=coupon_discount.quantize(MONEY_QUANTUM),
         delivery_charge=delivery_charge.quantize(MONEY_QUANTUM),
         delivery_reason=delivery_reason,
-        total=(subtotal - discount + delivery_charge).quantize(MONEY_QUANTUM),
+        total=max(MONEY_ZERO, subtotal - discount + delivery_charge).quantize(MONEY_QUANTUM),
         free_delivery_threshold=threshold,
         qualifying_subtotal=qualifying_subtotal.quantize(MONEY_QUANTUM),
         amount_to_free_delivery=max(MONEY_ZERO, threshold - qualifying_subtotal).quantize(

@@ -6,6 +6,7 @@ import hashlib
 import json
 import secrets
 from datetime import timedelta
+from decimal import Decimal
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -15,10 +16,12 @@ from core.constants import (
     SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
 )
 from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from models.coupon import Coupon
 from models.order import Order
 from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
 from repositories import (
+    coupon_repository,
     inventory_repository,
     order_repository,
     setting_repository,
@@ -31,6 +34,7 @@ from schemas.order import (
     OrderCreateResponse,
 )
 from schemas.storefront import CartValidateRequest, CartValidationItem
+from services.coupon_service import evaluate_coupon_discount
 from services.inventory_service import OrderStockItem, reserve_stock_for_order
 from services.storefront_service import validate_cart
 from utils.phone import normalize_bd_phone
@@ -212,6 +216,26 @@ async def create_public_order(
         )
         cart = await validate_cart(db, payload=cart_request)
         cart_item_by_id = {item.variant_id: item for item in cart.items}
+
+        applied_coupon: Coupon | None = None
+        coupon_discount = Decimal("0.00")
+        if payload.coupon_code is not None:
+            subtotal_after_offers = (cart.subtotal - cart.discount).quantize(Decimal("0.01"))
+            applied_coupon, coupon_discount = await evaluate_coupon_discount(
+                db,
+                code=payload.coupon_code,
+                subtotal_after_offers=subtotal_after_offers,
+                for_update=True,
+            )
+
+        total_discount = min(cart.subtotal, cart.discount + coupon_discount).quantize(
+            Decimal("0.01")
+        )
+        order_total = max(
+            Decimal("0.00"),
+            cart.subtotal - total_discount + cart.delivery_charge,
+        ).quantize(Decimal("0.01"))
+
         profile = await order_repository.upsert_customer_profile(
             db,
             phone=normalized_phone,
@@ -239,16 +263,34 @@ async def create_public_order(
             note=payload.note,
             offers_opt_in=payload.offers_opt_in,
             subtotal=cart.subtotal,
-            discount=cart.discount,
+            discount=total_discount,
             delivery_charge=cart.delivery_charge,
             delivery_reason=cart.delivery_reason,
-            total=cart.total,
+            total=order_total,
             payment_method="cod",
             ip=ip,
             user_agent=user_agent,
             duplicate_of_id=latest_duplicate.id if latest_duplicate is not None else None,
         )
         await order_repository.create_order(db, order)
+
+        if applied_coupon is not None:
+            if (
+                applied_coupon.usage_limit is not None
+                and applied_coupon.usage_count >= applied_coupon.usage_limit
+            ):
+                raise ValidationDomainError(
+                    "Coupon usage limit reached.",
+                    field_errors={"coupon_code": "This coupon has reached its usage limit."},
+                )
+            applied_coupon.usage_count += 1
+            await coupon_repository.create_coupon_redemption(
+                db,
+                coupon_id=applied_coupon.id,
+                order_id=order.id,
+                phone=normalized_phone,
+                discount_amount=coupon_discount,
+            )
 
         await reserve_stock_for_order(
             db,
@@ -290,10 +332,12 @@ async def create_public_order(
             order_number=order.order_number,
             status="Pending",
             subtotal=cart.subtotal,
-            discount=cart.discount,
+            discount=total_discount,
+            coupon_code=applied_coupon.code if applied_coupon is not None else None,
+            coupon_discount=coupon_discount.quantize(Decimal("0.01")),
             delivery_charge=cart.delivery_charge,
             delivery_reason=cart.delivery_reason,
-            total=cart.total,
+            total=order_total,
             items=[
                 OrderCreateItemResponse(
                     product_name=item.product_name,

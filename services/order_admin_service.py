@@ -41,6 +41,7 @@ from models.order_note import OrderNote
 from models.order_return import OrderReturn
 from repositories import (
     audit_repository,
+    coupon_repository,
     inventory_repository,
     order_repository,
     storefront_repository,
@@ -202,6 +203,12 @@ async def _build_detail(
             cancel_request_note = entry.note
             break
 
+    coupon_redemption = await coupon_repository.get_order_coupon_redemption(db, order.id)
+    coupon_code = coupon_redemption[0] if coupon_redemption is not None else None
+    coupon_discount = (
+        coupon_redemption[1] if coupon_redemption is not None else Decimal("0.00")
+    )
+
     return AdminOrderDetailResponse(
         id=order.id,
         order_number=order.order_number,
@@ -215,6 +222,8 @@ async def _build_detail(
         offers_opt_in=order.offers_opt_in,
         subtotal=order.subtotal,
         discount=order.discount,
+        coupon_code=coupon_code,
+        coupon_discount=coupon_discount,
         delivery_charge=order.delivery_charge,
         delivery_reason=cast(
             Literal["zone_rate", "product_rate", "free"],

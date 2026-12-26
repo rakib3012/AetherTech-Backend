@@ -124,6 +124,8 @@ class CustomerOrderDetailResponse(BaseModel):
     note: str | None
     subtotal: Decimal
     discount: Decimal
+    coupon_code: str | None = None
+    coupon_discount: Decimal = Decimal("0.00")
     delivery_charge: Decimal
     delivery_reason: Literal["zone_rate", "product_rate", "free"]
     total: Decimal

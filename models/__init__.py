@@ -5,22 +5,29 @@ from models.admin import AdminUser
 from models.admin_session import AdminSession
 from models.attribute import AttributeDef
 from models.audit_log import AuditLog
+from models.banner import Banner
 from models.base import Base
 from models.brand import Brand
 from models.category import Category
 from models.collection import Collection, CollectionProduct
+from models.contact_message import ContactMessage
+from models.coupon import Coupon
+from models.coupon_redemption import CouponRedemption
 from models.customer import CustomerProfile
 from models.customer_session import CustomerSession
+from models.faq import Faq
 from models.idempotency import IdempotencyKey
 from models.order import Order
 from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
 from models.order_note import OrderNote
 from models.order_return import OrderReturn
+from models.page import Page
 from models.permission import Permission
 from models.product import Product
 from models.product_image import ProductImage
 from models.product_variant import ProductVariant
+from models.review import Review
 from models.role_permission import RolePermission
 from models.roles import Role
 from models.setting import Setting
@@ -34,23 +41,30 @@ __all__ = [
     "AdminUser",
     "AttributeDef",
     "AuditLog",
+    "Banner",
     "Base",
     "Brand",
     "Category",
     "Collection",
     "CollectionProduct",
+    "ContactMessage",
+    "Coupon",
+    "CouponRedemption",
     "CustomerProfile",
     "CustomerSession",
+    "Faq",
     "IdempotencyKey",
     "Order",
     "OrderItem",
     "OrderNote",
     "OrderReturn",
     "OrderStatusHistory",
+    "Page",
     "Permission",
     "Product",
     "ProductImage",
     "ProductVariant",
+    "Review",
     "Role",
     "RolePermission",
     "Setting",

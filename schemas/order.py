@@ -33,6 +33,7 @@ class OrderCreateRequest(BaseModel):
     offers_opt_in: bool = False
     payment_method: Literal["cod"] = "cod"
     duplicate_override: bool = False
+    coupon_code: str | None = Field(default=None, max_length=60)
     subtotal: Any = Field(default=None, exclude=True)
     discount: Any = Field(default=None, exclude=True)
     delivery_charge: Any = Field(default=None, exclude=True)
@@ -62,6 +63,14 @@ class OrderCreateRequest(BaseModel):
         cleaned = value.strip()
         return cleaned or None
 
+    @field_validator("coupon_code")
+    @classmethod
+    def clean_coupon_code(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        return cleaned or None
+
 
 class OrderCreateItemResponse(BaseModel):
     """A public-safe line item using the authoritative checkout-time price."""
@@ -89,6 +98,8 @@ class OrderCreateResponse(BaseModel):
     status: Literal["Pending"]
     subtotal: Decimal
     discount: Decimal
+    coupon_code: str | None = None
+    coupon_discount: Decimal = Decimal("0.00")
     delivery_charge: Decimal
     delivery_reason: Literal["zone_rate", "product_rate", "free"]
     total: Decimal
