@@ -66,6 +66,17 @@ class Settings(BaseSettings):
     BEST_SELLING_WINDOW_DAYS: int = 30
     BEST_SELLING_COUNT: int = 12
 
+    STEADFAST_BASE_URL: str = ""
+    STEADFAST_API_KEY: str = ""
+    STEADFAST_SECRET_KEY: str = ""
+    STEADFAST_WEBHOOK_SECRET: str = ""
+    STEADFAST_TIMEOUT_SECONDS: float = 10.0
+
+    FRAUD_PROVIDER_BASE_URL: str = ""
+    FRAUD_API_KEY: str = ""
+    FRAUD_TIMEOUT_SECONDS: float = 5.0
+    FRAUD_CACHE_TTL_SECONDS: int = 86400
+
     @property
     def async_database_url(self) -> str:
         """Return an asyncpg-compatible database URL (or sqlite+aiosqlite for tests)."""

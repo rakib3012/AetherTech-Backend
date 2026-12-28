@@ -99,6 +99,29 @@ class ConfigurationError(AppError):
     code = "configuration_unavailable"
 
 
+class IntegrationError(AppError):
+    """Raised when an external integration is unconfigured, times out, or fails."""
+
+    status_code = status.HTTP_502_BAD_GATEWAY
+    code = "integration_error"
+
+    def __init__(
+        self,
+        detail: str,
+        *,
+        status_code: int | None = None,
+        code: str | None = None,
+        field_errors: dict[str, str] | None = None,
+        provider: str | None = None,
+        upstream_status: int | None = None,
+    ) -> None:
+        super().__init__(detail, code=code, field_errors=field_errors)
+        if status_code is not None:
+            self.status_code = status_code
+        self.provider = provider
+        self.upstream_status = upstream_status
+
+
 def register_exception_handlers(app: FastAPI) -> None:
     """Register domain exception handlers without leaking internal traces."""
 
