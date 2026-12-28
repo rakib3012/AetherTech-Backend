@@ -36,6 +36,7 @@ from schemas.order import (
 from schemas.storefront import CartValidateRequest, CartValidationItem
 from services.coupon_service import evaluate_coupon_discount
 from services.inventory_service import OrderStockItem, reserve_stock_for_order
+from services.risk_service import assess_and_store_order_risk
 from services.storefront_service import validate_cart
 from utils.phone import normalize_bd_phone
 
@@ -327,6 +328,11 @@ async def create_public_order(
                 to_status="Pending",
                 note="Order placed.",
             ),
+        )
+        await assess_and_store_order_risk(
+            db,
+            order,
+            duplicate_override=payload.duplicate_override,
         )
         response = OrderCreateResponse(
             order_number=order.order_number,

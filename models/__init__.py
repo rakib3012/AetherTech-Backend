@@ -28,6 +28,7 @@ from models.product import Product
 from models.product_image import ProductImage
 from models.product_variant import ProductVariant
 from models.review import Review
+from models.risk_assessment import RiskAssessment
 from models.role_permission import RolePermission
 from models.roles import Role
 from models.setting import Setting
@@ -65,6 +66,7 @@ __all__ = [
     "ProductImage",
     "ProductVariant",
     "Review",
+    "RiskAssessment",
     "Role",
     "RolePermission",
     "Setting",

@@ -75,6 +75,10 @@ from services.inventory_service import (
     reserve_stock_for_order,
     restore_stock_for_order,
 )
+from services.risk_service import (
+    assess_and_store_order_risk,
+    reapply_value_rules_on_order_edit,
+)
 from services.storefront_service import validate_cart
 from utils.phone import normalize_bd_phone
 
@@ -461,6 +465,7 @@ async def update_order_details(
         order = await order_repository.get_order_by_id(db, order_id, for_update=True)
         if order is None:
             raise NotFoundError("Order not found.")
+        before_total = order.total
         before: dict[str, object] = {
             "name": order.name,
             "phone": order.phone,
@@ -470,6 +475,7 @@ async def update_order_details(
             "note": order.note,
         }
         profile_changed = False
+        pricing_changed = False
 
         if "name" in fields:
             if payload.name is None or len(payload.name.strip()) < 2:
@@ -510,6 +516,36 @@ async def update_order_details(
             order.address = payload.address.strip()
         if "note" in fields:
             order.note = payload.note
+        if "discount" in fields:
+            if payload.discount is None:
+                raise ValidationDomainError(
+                    "Discount cannot be null.",
+                    field_errors={"discount": "Enter a non-negative discount amount."},
+                )
+            new_discount = payload.discount.quantize(Decimal("0.01"))
+            if new_discount > order.subtotal:
+                raise ValidationDomainError(
+                    "Discount cannot exceed order subtotal.",
+                    field_errors={"discount": "Discount cannot exceed order subtotal."},
+                )
+            before["discount"] = str(order.discount)
+            order.discount = new_discount
+            pricing_changed = True
+        if "delivery_charge" in fields:
+            if payload.delivery_charge is None:
+                raise ValidationDomainError(
+                    "Delivery charge cannot be null.",
+                    field_errors={"delivery_charge": "Enter a non-negative delivery charge."},
+                )
+            before["delivery_charge"] = str(order.delivery_charge)
+            order.delivery_charge = payload.delivery_charge.quantize(Decimal("0.01"))
+            pricing_changed = True
+
+        if pricing_changed:
+            before["total"] = str(before_total)
+            order.total = (order.subtotal - order.discount + order.delivery_charge).quantize(
+                Decimal("0.01")
+            )
 
         if profile_changed:
             profile = await order_repository.upsert_customer_profile(
@@ -520,7 +556,22 @@ async def update_order_details(
             )
             order.customer_profile_id = profile.id
 
+        if order.total != before_total:
+            await reapply_value_rules_on_order_edit(db, order)
+
         order.updated_at = utc_now()
+        after: dict[str, object] = {
+            "name": order.name,
+            "phone": order.phone,
+            "district": order.district,
+            "thana": order.thana,
+            "address": order.address,
+            "note": order.note,
+        }
+        if pricing_changed:
+            after["discount"] = str(order.discount)
+            after["delivery_charge"] = str(order.delivery_charge)
+            after["total"] = str(order.total)
         await audit_repository.create_audit_log(
             db,
             actor_type="admin",
@@ -528,14 +579,7 @@ async def update_order_details(
             action="order.edit",
             entity=f"order:{order.id}",
             before=before,
-            after={
-                "name": order.name,
-                "phone": order.phone,
-                "district": order.district,
-                "thana": order.thana,
-                "address": order.address,
-                "note": order.note,
-            },
+            after=after,
             ip=ip,
         )
         await db.commit()
@@ -895,6 +939,7 @@ async def create_custom_order(
                 note="Custom order created by staff.",
             ),
         )
+        await assess_and_store_order_risk(db, order)
         await audit_repository.create_audit_log(
             db,
             actor_type="admin",

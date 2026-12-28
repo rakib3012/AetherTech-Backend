@@ -173,6 +173,8 @@ class AdminOrderEditRequest(BaseModel):
     thana: str | None = Field(default=None, max_length=120)
     address: str | None = Field(default=None, max_length=1000)
     note: str | None = Field(default=None, max_length=1000)
+    discount: Decimal | None = Field(default=None, ge=Decimal("0.00"))
+    delivery_charge: Decimal | None = Field(default=None, ge=Decimal("0.00"))
 
     @field_validator("note")
     @classmethod

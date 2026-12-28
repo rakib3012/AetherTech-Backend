@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from models.order_item import OrderItem
     from models.order_note import OrderNote
     from models.order_return import OrderReturn
+    from models.risk_assessment import RiskAssessment
     from models.user import User
 
 
@@ -127,4 +128,9 @@ class Order(TimestampMixin, Base):
         back_populates="order",
         cascade="all, delete-orphan",
         order_by="OrderReturn.id.asc()",
+    )
+    risk_assessment: Mapped[RiskAssessment | None] = relationship(
+        "RiskAssessment",
+        back_populates="order",
+        uselist=False,
     )
