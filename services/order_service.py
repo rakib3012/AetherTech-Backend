@@ -7,12 +7,15 @@ import json
 import secrets
 from datetime import timedelta
 from decimal import Decimal
+from typing import Literal, cast
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from core.constants import (
+    DEFAULT_AUTO_CONFIRM_LOW_RISK,
     DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS,
+    SETTING_AUTO_CONFIRM_LOW_RISK,
     SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
 )
 from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
@@ -35,7 +38,11 @@ from schemas.order import (
 )
 from schemas.storefront import CartValidateRequest, CartValidationItem
 from services.coupon_service import evaluate_coupon_discount
-from services.inventory_service import OrderStockItem, reserve_stock_for_order
+from services.inventory_service import (
+    OrderStockItem,
+    confirm_deduct_stock_for_order,
+    reserve_stock_for_order,
+)
 from services.risk_service import assess_and_store_order_risk
 from services.storefront_service import validate_cart
 from utils.phone import normalize_bd_phone
@@ -72,6 +79,16 @@ async def _duplicate_window_hours(db: AsyncSession) -> int:
     if isinstance(value, str) and value.strip().isdigit() and int(value.strip()) > 0:
         return int(value.strip())
     return DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS
+
+
+async def _auto_confirm_low_risk_enabled(db: AsyncSession) -> bool:
+    values = await setting_repository.get_settings_map(db, [SETTING_AUTO_CONFIRM_LOW_RISK])
+    raw = values.get(SETTING_AUTO_CONFIRM_LOW_RISK)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        return raw.strip().lower() == "true"
+    return DEFAULT_AUTO_CONFIRM_LOW_RISK
 
 
 def _first_order_by_product(rows: list[tuple[Order, int]]) -> dict[int, Order]:
@@ -293,14 +310,15 @@ async def create_public_order(
                 discount_amount=coupon_discount,
             )
 
+        order_stock_items = [
+            OrderStockItem(variant_id=item.variant_id, qty=item.quantity)
+            for item in payload.items
+        ]
         await reserve_stock_for_order(
             db,
             order_id=order.id,
             phone=normalized_phone,
-            items=[
-                OrderStockItem(variant_id=item.variant_id, qty=item.quantity)
-                for item in payload.items
-            ],
+            items=order_stock_items,
             is_blacklisted=False,
         )
 
@@ -329,14 +347,49 @@ async def create_public_order(
                 note="Order placed.",
             ),
         )
-        await assess_and_store_order_risk(
+        assessment = await assess_and_store_order_risk(
             db,
             order,
             duplicate_override=payload.duplicate_override,
         )
+        if (
+            await _auto_confirm_low_risk_enabled(db)
+            and assessment.band == "Low"
+            and order.total < Decimal("10000.00")
+        ):
+            confirm_result = await confirm_deduct_stock_for_order(
+                db,
+                order_id=order.id,
+                items=order_stock_items,
+                admin_id=None,
+            )
+            if confirm_result.success:
+                order.status = "Confirmed"
+                await order_repository.create_status_history(
+                    db,
+                    OrderStatusHistory(
+                        order_id=order.id,
+                        from_status="Pending",
+                        to_status="Confirmed",
+                        admin_id=None,
+                        note="Auto-confirmed (Low risk band).",
+                    ),
+                )
+            else:
+                order.status = "Hold"
+                await order_repository.create_status_history(
+                    db,
+                    OrderStatusHistory(
+                        order_id=order.id,
+                        from_status="Pending",
+                        to_status="Hold",
+                        admin_id=None,
+                        note=confirm_result.note or "Insufficient stock for auto-confirm.",
+                    ),
+                )
         response = OrderCreateResponse(
             order_number=order.order_number,
-            status="Pending",
+            status=cast(Literal["Pending", "Confirmed", "Hold"], order.status),
             subtotal=cart.subtotal,
             discount=total_discount,
             coupon_code=applied_coupon.code if applied_coupon is not None else None,

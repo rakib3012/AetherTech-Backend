@@ -21,6 +21,7 @@ from sqlalchemy.orm import Mapped, mapped_column, relationship
 from models.base import Base, TimestampMixin
 
 if TYPE_CHECKING:
+    from models.call_log import CallLog
     from models.customer import CustomerProfile
     from models.order_history import OrderStatusHistory
     from models.order_item import OrderItem
@@ -133,4 +134,9 @@ class Order(TimestampMixin, Base):
         "RiskAssessment",
         back_populates="order",
         uselist=False,
+    )
+    call_logs: Mapped[list[CallLog]] = relationship(
+        "CallLog",
+        back_populates="order",
+        order_by="CallLog.called_at.asc()",
     )

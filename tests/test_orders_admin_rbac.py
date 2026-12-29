@@ -487,14 +487,21 @@ async def test_value_rules_for_operator_and_admin_confirmations(
     )
     order_10k_id = order_10k.id
     order_30k_id = order_30k.id
-    for order_id in (order_10k_id, order_30k_id):
-        denied = await client.post(
-            f"/api/v1/admin/orders/{order_id}/status",
-            headers=operator_headers,
-            json={"status": "Confirmed"},
-        )
-        assert denied.status_code == 403
-        assert (await _refetch_order(db_session, order_id)).status == "Pending"
+    denied_10k = await client.post(
+        f"/api/v1/admin/orders/{order_10k_id}/status",
+        headers=operator_headers,
+        json={"status": "Confirmed"},
+    )
+    assert denied_10k.status_code == 409
+    assert (await _refetch_order(db_session, order_10k_id)).status == "Pending"
+
+    denied_30k = await client.post(
+        f"/api/v1/admin/orders/{order_30k_id}/status",
+        headers=operator_headers,
+        json={"status": "Confirmed"},
+    )
+    assert denied_30k.status_code == 403
+    assert (await _refetch_order(db_session, order_30k_id)).status == "Pending"
 
     operator_cancel = await client.post(
         f"/api/v1/admin/orders/{order_30k_id}/status",
@@ -522,6 +529,12 @@ async def test_value_rules_for_operator_and_admin_confirmations(
             phone=f"0181000010{index}",
             price=price,
         )
+        call_res = await client.post(
+            f"/api/v1/admin/orders/{order.id}/call-logs",
+            headers=admin_headers,
+            json={"outcome": "confirmed", "note": "Verified by phone."},
+        )
+        assert call_res.status_code == 201, call_res.text
         admin_confirm = await client.post(
             f"/api/v1/admin/orders/{order.id}/status",
             headers=admin_headers,

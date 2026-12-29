@@ -12,6 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.constants import (
     DEFAULT_ANNOUNCEMENT_BAR_ENABLED,
     DEFAULT_ANNOUNCEMENT_BAR_TEXT,
+    DEFAULT_AUTO_CONFIRM_LOW_RISK,
     DEFAULT_CONTACT_EMAIL,
     DEFAULT_CONTACT_PHONE,
     DEFAULT_CONTACT_WHATSAPP,
@@ -23,6 +24,7 @@ from core.constants import (
     DEFAULT_WHATSAPP_SUPPORT_TEMPLATE,
     SETTING_ANNOUNCEMENT_BAR_ENABLED,
     SETTING_ANNOUNCEMENT_BAR_TEXT,
+    SETTING_AUTO_CONFIRM_LOW_RISK,
     SETTING_CONTACT_EMAIL,
     SETTING_CONTACT_PHONE,
     SETTING_CONTACT_WHATSAPP,
@@ -66,6 +68,7 @@ _ALL_SETTING_KEYS: tuple[str, ...] = (
     SETTING_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
     SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
+    SETTING_AUTO_CONFIRM_LOW_RISK,
 )
 
 _FIELD_TO_SETTING_KEY: dict[str, str] = {
@@ -82,6 +85,7 @@ _FIELD_TO_SETTING_KEY: dict[str, str] = {
     "soft_lock_reserve_window_minutes": SETTING_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
     "soft_lock_low_stock_threshold": SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     "duplicate_order_window_hours": SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
+    "auto_confirm_low_risk": SETTING_AUTO_CONFIRM_LOW_RISK,
 }
 
 _DECIMAL_FIELDS: frozenset[str] = frozenset(
@@ -206,6 +210,10 @@ async def _fetch_all_settings_from_db(db: AsyncSession) -> AdminSettingsResponse
         duplicate_order_window_hours=_parse_int(
             values.get(SETTING_DUPLICATE_ORDER_WINDOW_HOURS),
             DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS,
+        ),
+        auto_confirm_low_risk=_parse_bool(
+            values.get(SETTING_AUTO_CONFIRM_LOW_RISK),
+            DEFAULT_AUTO_CONFIRM_LOW_RISK,
         ),
     )
 

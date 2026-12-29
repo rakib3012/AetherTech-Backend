@@ -26,11 +26,12 @@ class PublicSettingsResponse(BaseModel):
 
 
 class AdminSettingsResponse(PublicSettingsResponse):
-    """Full M1 shop settings returned to Super Admin."""
+    """Full shop settings returned to Super Admin."""
 
     soft_lock_reserve_window_minutes: int
     soft_lock_low_stock_threshold: int
     duplicate_order_window_hours: int
+    auto_confirm_low_risk: bool = False
 
 
 class AdminSettingsUpdateRequest(BaseModel):
@@ -66,6 +67,7 @@ class AdminSettingsUpdateRequest(BaseModel):
     soft_lock_reserve_window_minutes: int | None = Field(default=None, ge=1, le=1440)
     soft_lock_low_stock_threshold: int | None = Field(default=None, ge=0, le=1000)
     duplicate_order_window_hours: int | None = Field(default=None, ge=1, le=720)
+    auto_confirm_low_risk: bool | None = None
 
     @field_validator(
         "announcement_bar_text",

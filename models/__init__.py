@@ -8,6 +8,7 @@ from models.audit_log import AuditLog
 from models.banner import Banner
 from models.base import Base
 from models.brand import Brand
+from models.call_log import CallLog
 from models.category import Category
 from models.collection import Collection, CollectionProduct
 from models.contact_message import ContactMessage
@@ -45,6 +46,7 @@ __all__ = [
     "Banner",
     "Base",
     "Brand",
+    "CallLog",
     "Category",
     "Collection",
     "CollectionProduct",

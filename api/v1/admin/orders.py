@@ -20,6 +20,8 @@ from core.permissions import (
 )
 from schemas.common import MessageResponse
 from schemas.order_admin import (
+    AdminOrderCallLogCreateRequest,
+    AdminOrderCallLogResponse,
     AdminOrderCustomCreateRequest,
     AdminOrderDetailResponse,
     AdminOrderEditRequest,
@@ -204,6 +206,33 @@ async def add_order_note(
         payload=payload,
         actor=principal.admin,
         ip=get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS),
+    )
+
+
+@router.post(
+    "/{order_id}/call-logs",
+    response_model=AdminOrderCallLogResponse,
+    status_code=status.HTTP_201_CREATED,
+)
+async def add_order_call_log(
+    order_id: int,
+    payload: AdminOrderCallLogCreateRequest,
+    request: Request,
+    principal: Annotated[
+        AdminSessionContext,
+        Depends(require_permission(ORDER_UPDATE_STATUS)),
+    ],
+    _csrf: Annotated[None, Depends(require_admin_csrf)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AdminOrderCallLogResponse:
+    """Log a confirmation call attempt against an order."""
+    return await order_admin_service.add_order_call_log(
+        db,
+        order_id=order_id,
+        payload=payload,
+        actor=principal.admin,
+        ip_address=get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS),
     )
 
 

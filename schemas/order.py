@@ -95,7 +95,7 @@ class OrderCreateResponse(BaseModel):
     """Created order number and server-recomputed COD summary."""
 
     order_number: str
-    status: Literal["Pending"]
+    status: Literal["Pending", "Confirmed", "Hold"]
     subtotal: Decimal
     discount: Decimal
     coupon_code: str | None = None

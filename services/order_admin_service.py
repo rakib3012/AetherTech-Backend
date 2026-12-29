@@ -5,7 +5,7 @@ from __future__ import annotations
 import csv
 import io
 import secrets
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
 from typing import Literal, cast
 
@@ -44,9 +44,13 @@ from repositories import (
     coupon_repository,
     inventory_repository,
     order_repository,
+    risk_repository,
     storefront_repository,
 )
 from schemas.order_admin import (
+    CALL_LOG_OUTCOMES,
+    AdminOrderCallLogCreateRequest,
+    AdminOrderCallLogResponse,
     AdminOrderCustomCreateRequest,
     AdminOrderDetailResponse,
     AdminOrderEditRequest,
@@ -60,7 +64,7 @@ from schemas.order_admin import (
     AdminOrderReturnUpdateRequest,
     AdminOrderStatus,
     AdminOrderStatusUpdateRequest,
-    AdminOrderTimelineEntry,
+    AdminOrderTimelineEventResponse,
     OrderReturnOutcome,
     OrderReturnReason,
 )
@@ -77,6 +81,7 @@ from services.inventory_service import (
 )
 from services.risk_service import (
     assess_and_store_order_risk,
+    derive_trust_level,
     reapply_value_rules_on_order_edit,
 )
 from services.storefront_service import validate_cart
@@ -109,11 +114,24 @@ _TARGET_PERMISSIONS: dict[str, str] = {
     "Delivered": ORDER_UPDATE_STATUS,
     "Returned": ORDER_UPDATE_STATUS,
 }
-# M1 has no call log (M2), so Tk 10,000+ confirmation requires order:confirm_high_value.
-# Trusted/VIP exemption also arrives with M2 trust levels.
-_HIGH_VALUE_CONFIRM_THRESHOLD = Decimal("10000.00")
+# PRD 6.2 value thresholds:
+# - Tk 10,000+: requires confirmation call log before Confirm (Trusted/VIP skip this).
+# - Tk 30,000+: only Admin or Super Admin (order:confirm_high_value) can confirm.
+_MEDIUM_VALUE_THRESHOLD = Decimal("10000.00")
+_HIGH_VALUE_THRESHOLD = Decimal("30000.00")
+_TIMELINE_EVENT_ORDER: dict[str, int] = {
+    "status_change": 0,
+    "call_log": 1,
+    "note": 2,
+}
 # Bangladesh has no daylight saving; a fixed UTC+6 offset avoids a tzdata dependency.
 _DHAKA_TZ = timezone(timedelta(hours=6), name="Asia/Dhaka")
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
 
 
 async def _permissions(db: AsyncSession, actor: AdminUser) -> frozenset[str]:
@@ -125,6 +143,32 @@ def _require_permission(perms: frozenset[str], permission_key: str) -> None:
         raise PermissionDeniedError(f"Missing required permission: {permission_key}")
 
 
+async def _get_order_trust_level(db: AsyncSession, order: Order) -> str:
+    delivered_count = await risk_repository.count_orders_by_phone_and_statuses(
+        db,
+        phone=order.phone,
+        statuses=("Delivered",),
+        exclude_order_id=order.id,
+    )
+    returned_or_fake_count = await risk_repository.count_orders_by_phone_and_statuses(
+        db,
+        phone=order.phone,
+        statuses=("Returned", "Fake"),
+        exclude_order_id=order.id,
+    )
+    delivered_spend = await risk_repository.sum_delivered_total_by_phone(
+        db,
+        phone=order.phone,
+        exclude_order_id=order.id,
+    )
+    return derive_trust_level(
+        delivered_count=delivered_count,
+        returned_or_fake_count=returned_or_fake_count,
+        delivered_spend=delivered_spend,
+        is_blacklisted=False,
+    )
+
+
 def _allowed_transitions(perms: frozenset[str], order: Order) -> list[AdminOrderStatus]:
     targets: list[AdminOrderStatus] = []
     for target in _TRANSITION_TARGETS.get(order.status, ()):
@@ -133,7 +177,7 @@ def _allowed_transitions(perms: frozenset[str], order: Order) -> list[AdminOrder
             continue
         if (
             target == "Confirmed"
-            and order.total >= _HIGH_VALUE_CONFIRM_THRESHOLD
+            and order.total >= _HIGH_VALUE_THRESHOLD
             and ORDER_CONFIRM_HIGH_VALUE not in perms
         ):
             continue
@@ -141,7 +185,12 @@ def _allowed_transitions(perms: frozenset[str], order: Order) -> list[AdminOrder
     return targets
 
 
-def _ensure_transition_allowed(perms: frozenset[str], order: Order, target: str) -> None:
+async def _ensure_transition_allowed(
+    db: AsyncSession,
+    perms: frozenset[str],
+    order: Order,
+    target: str,
+) -> None:
     if target not in _TRANSITIONS.get(order.status, frozenset()):
         raise ValidationDomainError(
             f"Cannot change order status from '{order.status}' to '{target}'.",
@@ -150,15 +199,21 @@ def _ensure_transition_allowed(perms: frozenset[str], order: Order, target: str)
     required = _TARGET_PERMISSIONS.get(target)
     if required is not None:
         _require_permission(perms, required)
-    if (
-        target == "Confirmed"
-        and order.total >= _HIGH_VALUE_CONFIRM_THRESHOLD
-        and ORDER_CONFIRM_HIGH_VALUE not in perms
-    ):
-        raise PermissionDeniedError(
-            "Orders of Tk 10,000 or more can only be confirmed by Admin or Super Admin "
-            "until call logs are available."
-        )
+    if target == "Confirmed":
+        if order.total >= _HIGH_VALUE_THRESHOLD and ORDER_CONFIRM_HIGH_VALUE not in perms:
+            raise PermissionDeniedError(
+                "Orders of Tk 30,000 or more can only be confirmed by Admin or Super Admin."
+            )
+        if order.total >= _MEDIUM_VALUE_THRESHOLD:
+            trust_level = await _get_order_trust_level(db, order)
+            if trust_level not in ("Trusted", "VIP"):
+                call_log_count = await order_repository.count_call_logs(db, order.id)
+                if call_log_count == 0:
+                    raise ConflictError(
+                        "A confirmation call log is required before confirming orders "
+                        "of Tk 10,000 or more.",
+                        code="call_log_required",
+                    )
 
 
 def _order_stock_items(items: list[OrderItem]) -> list[OrderStockItem]:
@@ -182,6 +237,7 @@ async def _build_detail(
     items = await order_repository.get_order_items(db, order.id)
     history_rows = await order_repository.get_order_history_rows(db, order.id)
     note_rows = await order_repository.get_order_notes_rows(db, order.id)
+    call_log_rows = await order_repository.get_order_call_logs_rows(db, order.id)
     return_rows = await order_repository.get_order_returns_rows(db, order.id)
     restocked_ids = await order_repository.get_restocked_approval_ids(
         db,
@@ -211,6 +267,81 @@ async def _build_detail(
     coupon_code = coupon_redemption[0] if coupon_redemption is not None else None
     coupon_discount = (
         coupon_redemption[1] if coupon_redemption is not None else Decimal("0.00")
+    )
+
+    trust_level = await _get_order_trust_level(db, order)
+    confirm_requires_call_log = False
+    confirm_blocked_reason: str | None = None
+    if "Confirmed" in _TRANSITIONS.get(order.status, frozenset()):
+        if order.total >= _HIGH_VALUE_THRESHOLD and ORDER_CONFIRM_HIGH_VALUE not in perms:
+            confirm_blocked_reason = (
+                "Orders of Tk 30,000 or more can only be confirmed by Admin or Super Admin."
+            )
+        elif (
+            order.total >= _MEDIUM_VALUE_THRESHOLD
+            and trust_level not in ("Trusted", "VIP")
+            and len(call_log_rows) == 0
+        ):
+            confirm_requires_call_log = True
+            confirm_blocked_reason = (
+                "A confirmation call log is required before confirming orders of Tk 10,000 or more."
+            )
+
+    timeline_events: list[AdminOrderTimelineEventResponse] = [
+        AdminOrderTimelineEventResponse(
+            event_type="status_change",
+            id=entry.id,
+            created_at=entry.created_at,
+            actor_name=admin_name,
+            summary=(
+                f"{entry.from_status} -> {entry.to_status}"
+                if entry.from_status
+                else f"Order placed ({entry.to_status})"
+            ),
+            detail=entry.note,
+            from_status=entry.from_status,
+            to_status=entry.to_status,
+            admin_id=entry.admin_id,
+            admin_name=admin_name,
+            note=entry.note,
+        )
+        for entry, admin_name in history_rows
+    ]
+    timeline_events.extend(
+        AdminOrderTimelineEventResponse(
+            event_type="note",
+            id=note.id,
+            created_at=note.created_at,
+            actor_name=admin_name,
+            summary="Internal note added",
+            detail=note.note,
+            admin_id=note.admin_id,
+            admin_name=admin_name,
+            note=note.note,
+        )
+        for note, admin_name in note_rows
+    )
+    timeline_events.extend(
+        AdminOrderTimelineEventResponse(
+            event_type="call_log",
+            id=call_log.id,
+            created_at=call_log.called_at,
+            actor_name=admin_name,
+            summary=f"Call logged: {call_log.outcome.replace('_', ' ')}",
+            detail=call_log.note,
+            outcome=call_log.outcome,
+            admin_id=call_log.admin_id,
+            admin_name=admin_name,
+            note=call_log.note,
+        )
+        for call_log, admin_name in call_log_rows
+    )
+    timeline_events.sort(
+        key=lambda event: (
+            _as_utc(event.created_at),
+            _TIMELINE_EVENT_ORDER.get(event.event_type, 99),
+            event.id,
+        )
     )
 
     return AdminOrderDetailResponse(
@@ -264,18 +395,20 @@ async def _build_detail(
             )
             for note, admin_name in note_rows
         ],
-        timeline=[
-            AdminOrderTimelineEntry(
-                id=entry.id,
-                from_status=entry.from_status,
-                to_status=entry.to_status,
-                admin_id=entry.admin_id,
+        call_logs=[
+            AdminOrderCallLogResponse(
+                id=call_log.id,
+                order_id=call_log.order_id,
+                admin_id=call_log.admin_id,
                 admin_name=admin_name,
-                note=entry.note,
-                created_at=entry.created_at,
+                outcome=cast(CALL_LOG_OUTCOMES, call_log.outcome),
+                note=call_log.note,
+                called_at=call_log.called_at,
+                created_at=call_log.created_at,
             )
-            for entry, admin_name in history_rows
+            for call_log, admin_name in call_log_rows
         ],
+        timeline=timeline_events,
         returns=[
             AdminOrderReturnResponse(
                 id=record.id,
@@ -294,6 +427,8 @@ async def _build_detail(
             for record, creator_name, item in return_rows
         ],
         allowed_transitions=_allowed_transitions(perms, order),
+        confirm_requires_call_log=confirm_requires_call_log,
+        confirm_blocked_reason=confirm_blocked_reason,
         cancel_requested=cancel_request_note is not None,
         cancel_request_note=cancel_request_note,
     )
@@ -374,7 +509,7 @@ async def update_order_status(
         if order is None:
             raise NotFoundError("Order not found.")
         target = payload.status
-        _ensure_transition_allowed(perms, order, target)
+        await _ensure_transition_allowed(db, perms, order, target)
 
         items = await order_repository.get_order_items(db, order.id)
         before_status = order.status
@@ -393,7 +528,7 @@ async def update_order_status(
                 final_status = "Hold"
                 short_note = result.note or "Insufficient usable stock."
                 note = f"{note} — {short_note}" if note else short_note
-            elif order.total >= _HIGH_VALUE_CONFIRM_THRESHOLD:
+            elif order.total >= _MEDIUM_VALUE_THRESHOLD:
                 action = "order.high_value_confirm"
 
         if target in ("Cancelled", "Fake"):
@@ -406,8 +541,9 @@ async def update_order_status(
                 note=note,
             )
 
+        now = utc_now()
         order.status = final_status
-        order.updated_at = utc_now()
+        order.updated_at = now
         await order_repository.create_status_history(
             db,
             OrderStatusHistory(
@@ -418,6 +554,15 @@ async def update_order_status(
                 note=note,
             ),
         )
+        audit_after: dict[str, object] = {
+            "status": final_status,
+            "requested_status": target,
+            "total": str(order.total),
+            "note": note,
+        }
+        if action == "order.high_value_confirm":
+            audit_after["order_total"] = str(order.total)
+            audit_after["approved_at"] = now.isoformat()
         await audit_repository.create_audit_log(
             db,
             actor_type="admin",
@@ -425,12 +570,7 @@ async def update_order_status(
             action=action,
             entity=f"order:{order.id}",
             before={"status": before_status},
-            after={
-                "status": final_status,
-                "requested_status": target,
-                "total": str(order.total),
-                "note": note,
-            },
+            after=audit_after,
             ip=ip,
         )
         await db.commit()
@@ -623,6 +763,62 @@ async def add_order_note(
         await db.rollback()
         raise
     return await get_admin_order_detail(db, order_id=order_id, actor=actor)
+
+
+async def add_order_call_log(
+    db: AsyncSession,
+    *,
+    order_id: int,
+    payload: AdminOrderCallLogCreateRequest,
+    actor: AdminUser,
+    ip_address: str,
+) -> AdminOrderCallLogResponse:
+    """Record a staff confirmation call log entry for an order."""
+    perms = await _permissions(db, actor)
+    _require_permission(perms, ORDER_UPDATE_STATUS)
+    try:
+        order = await order_repository.get_order_by_id(db, order_id)
+        if order is None:
+            raise NotFoundError("Order not found.")
+        called_at = utc_now()
+        call_log = await order_repository.add_call_log(
+            db,
+            order_id=order.id,
+            admin_id=actor.id,
+            outcome=payload.outcome,
+            note=payload.note,
+            called_at=called_at,
+        )
+        await audit_repository.create_audit_log(
+            db,
+            actor_type="admin",
+            actor_id=actor.id,
+            action="order.call_logged",
+            entity=f"order:{order.id}",
+            before=None,
+            after={
+                "call_log_id": call_log.id,
+                "outcome": call_log.outcome,
+                "note": call_log.note,
+                "called_at": call_log.called_at.isoformat(),
+            },
+            ip=ip_address,
+        )
+        response = AdminOrderCallLogResponse(
+            id=call_log.id,
+            order_id=call_log.order_id,
+            admin_id=call_log.admin_id,
+            admin_name=actor.name,
+            outcome=cast(CALL_LOG_OUTCOMES, call_log.outcome),
+            note=call_log.note,
+            called_at=call_log.called_at,
+            created_at=call_log.created_at,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return response
 
 
 async def create_order_return(

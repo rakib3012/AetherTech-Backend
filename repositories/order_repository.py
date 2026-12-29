@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from models.admin import AdminUser
 from models.base import utc_now
+from models.call_log import CallLog
 from models.customer import CustomerProfile
 from models.idempotency import IdempotencyKey
 from models.order import Order
@@ -381,6 +382,52 @@ async def create_order_return(db: AsyncSession, record: OrderReturn) -> OrderRet
     db.add(record)
     await db.flush()
     return record
+
+
+async def add_call_log(
+    db: AsyncSession,
+    *,
+    order_id: int,
+    admin_id: int,
+    outcome: str,
+    note: str | None,
+    called_at: datetime | None = None,
+) -> CallLog:
+    """Persist an order confirmation call log within the caller's transaction."""
+    record = CallLog(
+        order_id=order_id,
+        admin_id=admin_id,
+        outcome=outcome,
+        note=note,
+        called_at=called_at or utc_now(),
+    )
+    db.add(record)
+    await db.flush()
+    return record
+
+
+async def get_order_call_logs_rows(
+    db: AsyncSession,
+    order_id: int,
+) -> list[tuple[CallLog, str]]:
+    """Return confirmation call logs joined with acting staff names in chronological order."""
+    rows = (
+        await db.execute(
+            select(CallLog, AdminUser.name)
+            .join(AdminUser, AdminUser.id == CallLog.admin_id)
+            .where(CallLog.order_id == order_id)
+            .order_by(CallLog.called_at.asc(), CallLog.id.asc())
+        )
+    ).all()
+    return [(row[0], str(row[1])) for row in rows]
+
+
+async def count_call_logs(db: AsyncSession, order_id: int) -> int:
+    """Return the number of confirmation call logs recorded for an order."""
+    count = await db.scalar(
+        select(func.count(CallLog.id)).where(CallLog.order_id == order_id)
+    )
+    return int(count or 0)
 
 
 async def get_restocked_approval_ids(

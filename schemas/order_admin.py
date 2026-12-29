@@ -22,6 +22,14 @@ AdminOrderStatus = Literal[
 OrderReturnReason = Literal["doa", "wrong_item", "changed_mind", "warranty_claim", "other"]
 OrderReturnOutcome = Literal["replaced", "refunded", "rejected", "pending"]
 DeliveryZone = Literal["dhaka", "outside_dhaka"]
+CALL_LOG_OUTCOMES = Literal[
+    "confirmed",
+    "no_answer",
+    "unreachable",
+    "callback_requested",
+    "cancelled_by_customer",
+    "wrong_number",
+]
 
 
 def _clean_required_text(value: str, *, field_name: str) -> str:
@@ -87,6 +95,36 @@ class AdminOrderNoteResponse(BaseModel):
     created_at: datetime
 
 
+class AdminOrderCallLogResponse(BaseModel):
+    """One immutable confirmation call log entry recorded by staff."""
+
+    id: int
+    order_id: int
+    admin_id: int
+    admin_name: str
+    outcome: CALL_LOG_OUTCOMES
+    note: str | None
+    called_at: datetime
+    created_at: datetime
+
+
+class AdminOrderTimelineEventResponse(BaseModel):
+    """Unified chronological timeline event merging status changes, notes, and call logs."""
+
+    event_type: Literal["status_change", "note", "call_log"]
+    id: int
+    created_at: datetime
+    actor_name: str | None
+    summary: str
+    detail: str | None
+    from_status: str | None = None
+    to_status: str | None = None
+    outcome: str | None = None
+    admin_id: int | None = None
+    admin_name: str | None = None
+    note: str | None = None
+
+
 class AdminOrderTimelineEntry(BaseModel):
     """One status transition entry in the order timeline."""
 
@@ -145,9 +183,12 @@ class AdminOrderDetailResponse(BaseModel):
     updated_at: datetime
     items: list[AdminOrderItemResponse]
     notes: list[AdminOrderNoteResponse]
-    timeline: list[AdminOrderTimelineEntry]
+    call_logs: list[AdminOrderCallLogResponse] = Field(default_factory=list)
+    timeline: list[AdminOrderTimelineEventResponse]
     returns: list[AdminOrderReturnResponse]
     allowed_transitions: list[AdminOrderStatus]
+    confirm_requires_call_log: bool = False
+    confirm_blocked_reason: str | None = None
     cancel_requested: bool = False
     cancel_request_note: str | None = None
 
@@ -193,6 +234,20 @@ class AdminOrderNoteCreateRequest(BaseModel):
     @classmethod
     def clean_note(cls, value: str) -> str:
         return _clean_required_text(value, field_name="Note")
+
+
+class AdminOrderCallLogCreateRequest(BaseModel):
+    """Record a staff confirmation call attempt against an order."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    outcome: CALL_LOG_OUTCOMES
+    note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)
 
 
 class AdminOrderReturnCreateRequest(BaseModel):
