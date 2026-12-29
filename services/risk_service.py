@@ -3,27 +3,43 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any, Literal, cast
 
+import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import get_settings
 from core.constants import (
     DEFAULT_FAKE_BLACKLIST_THRESHOLD,
     SETTING_RISK_RULES,
     TRUST_LEVEL_TRUSTED,
     TRUST_LEVEL_VIP,
 )
-from core.exceptions import NotFoundError, PermissionDeniedError, ValidationDomainError
+from core.exceptions import (
+    IntegrationError,
+    NotFoundError,
+    PermissionDeniedError,
+    ValidationDomainError,
+)
 from core.permissions import CUSTOMER_BLOCK, SETTINGS_MANAGE
+from core.security import mask_phone
+from integrations.fraud_provider import FAIL_OPEN_NOTE, FraudCheckResult, FraudProvider
 from models.admin import AdminUser
 from models.base import utc_now
 from models.order import Order
 from models.risk_assessment import RiskAssessment
-from repositories import audit_repository, blacklist_repository, risk_repository, setting_repository
+from repositories import (
+    audit_repository,
+    blacklist_repository,
+    fraud_cache_repository,
+    risk_repository,
+    setting_repository,
+)
 from schemas.risk import (
     BlacklistEntryCreateRequest,
     BlacklistEntryResponse,
@@ -37,7 +53,10 @@ from schemas.risk import (
     RiskRulesUpdateRequest,
 )
 from services.auth_service import get_admin_permissions
+from utils.helpers import log_json_event
 from utils.phone import normalize_bd_phone
+
+logger = logging.getLogger("aethertech.services.risk")
 
 RiskBand = Literal["Low", "Medium", "High"]
 TrustLevel = Literal["New", "Trusted", "VIP", "Flagged"]
@@ -208,6 +227,8 @@ class RiskSignalInput:
     district_mismatch: bool = False
     distinct_phones_for_ip_24h: int = 1
     external_delivery_ratio: Decimal | None = None
+    fraud_provider_failed_open: bool = False
+    fraud_provider_note: str | None = None
     duplicate_override: bool = False
 
 
@@ -479,13 +500,22 @@ def calculate_risk_assessment(
                     "points": config.low_external_ratio_points,
                 }
             )
-    elif config.strict_mode:
+    elif config.strict_mode and not signals.fraud_provider_failed_open:
         raw_score += config.strict_mode_no_record_points
         reasons.append(
             {
                 "code": "strict_mode_no_external_record",
                 "label": "No external delivery record and strict mode is enabled",
                 "points": config.strict_mode_no_record_points,
+            }
+        )
+
+    if signals.fraud_provider_failed_open:
+        reasons.append(
+            {
+                "code": "fraud_provider_failed_open",
+                "label": signals.fraud_provider_note or FAIL_OPEN_NOTE,
+                "points": 0,
             }
         )
 
@@ -988,6 +1018,151 @@ async def list_blacklist_suggestions(db: AsyncSession) -> BlacklistSuggestionLis
     )
 
 
+def _serialize_fraud_result_for_cache(result: FraudCheckResult) -> dict[str, Any]:
+    """Serialize normalized non-PII FraudCheckResult fields for DB storage."""
+    checked_at = result.checked_at
+    if checked_at.tzinfo is None:
+        checked_at = checked_at.replace(tzinfo=UTC)
+    return {
+        "total_parcels": int(result.total_parcels),
+        "delivered_parcels": int(result.delivered_parcels),
+        "cancelled_parcels": int(result.cancelled_parcels),
+        "delivery_ratio": (
+            str(result.delivery_ratio.quantize(Decimal("0.01")))
+            if result.delivery_ratio is not None
+            else None
+        ),
+        "provider_name": result.provider_name,
+        "checked_at": checked_at.isoformat(),
+    }
+
+
+def _deserialize_cached_fraud_result(
+    *,
+    phone: str,
+    payload: dict[str, Any],
+    fetched_at: datetime,
+) -> FraudCheckResult:
+    """Reconstruct a FraudCheckResult from a cached JSON payload."""
+    raw_ratio = payload.get("delivery_ratio")
+    delivery_ratio: Decimal | None = None
+    if raw_ratio is not None:
+        try:
+            delivery_ratio = Decimal(str(raw_ratio)).quantize(Decimal("0.01"))
+        except (InvalidOperation, ValueError):
+            delivery_ratio = None
+
+    raw_checked_at = payload.get("checked_at")
+    checked_at = fetched_at
+    if isinstance(raw_checked_at, str):
+        try:
+            parsed_dt = datetime.fromisoformat(raw_checked_at)
+            checked_at = (
+                parsed_dt if parsed_dt.tzinfo is not None else parsed_dt.replace(tzinfo=UTC)
+            )
+        except ValueError:
+            checked_at = fetched_at
+
+    return FraudCheckResult(
+        phone=phone,
+        total_parcels=int(payload.get("total_parcels", 0)),
+        delivered_parcels=int(payload.get("delivered_parcels", 0)),
+        cancelled_parcels=int(payload.get("cancelled_parcels", 0)),
+        delivery_ratio=delivery_ratio,
+        provider_name=str(payload.get("provider_name", "fraud_provider")),
+        raw_payload={},
+        checked_at=checked_at,
+        from_cache=True,
+        failed_open=False,
+        note=None,
+    )
+
+
+async def fetch_fraud_check_with_db_cache(
+    db: AsyncSession,
+    *,
+    phone: str,
+    fraud_provider: FraudProvider | None,
+    ttl_seconds: int | None = None,
+    now_utc: datetime | None = None,
+) -> tuple[FraudCheckResult | None, bool]:
+    """Read fraud_check_cache by phone_hash, call provider on miss/expiry, fail open on error."""
+    if fraud_provider is None:
+        return None, False
+
+    now = now_utc or utc_now()
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
+
+    effective_ttl = (
+        get_settings().FRAUD_CACHE_TTL_SECONDS if ttl_seconds is None else ttl_seconds
+    )
+    phone_hash = fraud_cache_repository.hash_phone_for_cache(phone)
+    cached = await fraud_cache_repository.get_by_phone_hash(db, phone_hash)
+    if cached is not None and effective_ttl > 0:
+        cached_fetched_at = cached.fetched_at
+        if cached_fetched_at.tzinfo is None:
+            cached_fetched_at = cached_fetched_at.replace(tzinfo=UTC)
+        if cached_fetched_at + timedelta(seconds=effective_ttl) > now:
+            return (
+                _deserialize_cached_fraud_result(
+                    phone=phone,
+                    payload=cached.result,
+                    fetched_at=cached_fetched_at,
+                ),
+                False,
+            )
+
+    try:
+        result = await fraud_provider.check_phone(phone)
+    except (IntegrationError, httpx.HTTPError, TimeoutError, Exception) as exc:
+        log_json_event(
+            logger,
+            "fraud_provider.failed_open",
+            phone=mask_phone(phone),
+            error_type=type(exc).__name__,
+        )
+        return (
+            FraudCheckResult(
+                phone=phone,
+                total_parcels=0,
+                delivered_parcels=0,
+                cancelled_parcels=0,
+                delivery_ratio=None,
+                provider_name="fraud_provider",
+                raw_payload={},
+                checked_at=now,
+                from_cache=False,
+                failed_open=True,
+                note=FAIL_OPEN_NOTE,
+            ),
+            False,
+        )
+
+    should_persist = not result.failed_open
+    return result, should_persist
+
+
+async def persist_fraud_cache_result(
+    db: AsyncSession,
+    *,
+    phone: str,
+    result: FraudCheckResult,
+) -> None:
+    """Persist a successful FraudCheckResult in fraud_check_cache keyed by phone_hash."""
+    if result.failed_open:
+        return
+    fetched_at = result.checked_at
+    if fetched_at.tzinfo is None:
+        fetched_at = fetched_at.replace(tzinfo=UTC)
+    await fraud_cache_repository.upsert_cache(
+        db,
+        phone_hash=fraud_cache_repository.hash_phone_for_cache(phone),
+        result=_serialize_fraud_result_for_cache(result),
+        fetched_at=fetched_at,
+    )
+
+
 async def assess_and_store_order_risk(
     db: AsyncSession,
     order: Order,
@@ -996,6 +1171,7 @@ async def assess_and_store_order_risk(
     is_blacklisted: bool = False,
     is_whitelisted: bool = False,
     external_delivery_ratio: Decimal | None = None,
+    fraud_result: FraudCheckResult | None = None,
     config: RiskConfig | None = None,
 ) -> RiskAssessment:
     """Compute and store/update the single RiskAssessment row within the caller's transaction."""
@@ -1047,6 +1223,16 @@ async def assess_and_store_order_risk(
         else 0
     )
 
+    if external_delivery_ratio is not None:
+        resolved_external_ratio: Decimal | None = external_delivery_ratio
+    elif fraud_result is not None and not fraud_result.failed_open:
+        resolved_external_ratio = fraud_result.delivery_ratio
+    else:
+        resolved_external_ratio = None
+
+    fraud_failed_open = fraud_result is not None and fraud_result.failed_open
+    fraud_note = fraud_result.note if fraud_failed_open and fraud_result is not None else None
+
     signals = RiskSignalInput(
         order_total=order.total,
         max_single_product_qty=max_single_product_qty,
@@ -1061,7 +1247,9 @@ async def assess_and_store_order_risk(
         distinct_phones_for_address=distinct_phones_for_address,
         district_mismatch=detect_district_mismatch(order.district, order.address),
         distinct_phones_for_ip_24h=distinct_phones_for_ip_24h,
-        external_delivery_ratio=external_delivery_ratio,
+        external_delivery_ratio=resolved_external_ratio,
+        fraud_provider_failed_open=fraud_failed_open,
+        fraud_provider_note=fraud_note,
         duplicate_override=duplicate_override,
     )
     result = calculate_risk_assessment(signals, config=resolved_config)
@@ -1166,11 +1354,13 @@ __all__ = [
     "calculate_risk_assessment",
     "derive_trust_level",
     "detect_district_mismatch",
+    "fetch_fraud_check_with_db_cache",
     "get_risk_rules",
     "list_blacklist_entries",
     "list_blacklist_suggestions",
     "list_flagged_orders",
     "load_risk_config",
+    "persist_fraud_cache_result",
     "reapply_value_rules_on_order_edit",
     "remove_blacklist_entry",
     "update_risk_rules",

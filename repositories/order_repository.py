@@ -8,6 +8,7 @@ from sqlalchemy import Select, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from models.admin import AdminUser
 from models.base import utc_now
@@ -221,7 +222,9 @@ async def list_admin_orders(
         .scalar_subquery()
     )
     stmt = _apply_admin_order_filters(
-        select(Order, item_count.label("item_count")),
+        select(Order, item_count.label("item_count")).options(
+            selectinload(Order.risk_assessment)
+        ),
         status=status,
         search=search,
         product_id=product_id,

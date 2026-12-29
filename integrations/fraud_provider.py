@@ -7,11 +7,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 import httpx
+from fastapi import Depends
 
-from core.config import Settings
+from core.config import Settings, get_settings
 from core.exceptions import IntegrationError
 from core.security import mask_phone
 from integrations.http_client import AsyncHttpClient
@@ -301,13 +302,25 @@ class FakeFraudProvider:
 _DEFAULT_FRAUD_CACHE = InMemoryFraudCache()
 
 
-def get_fraud_provider(settings: Settings) -> FraudProvider:
-    """Return a CachedFraudProvider wrapping the env-driven HttpFraudProvider."""
-    http_provider = HttpFraudProvider(
+def get_raw_fraud_provider(settings: Settings) -> FraudProvider:
+    """Return an uncached HttpFraudProvider so the DB-backed cache is authoritative."""
+    return HttpFraudProvider(
         base_url=settings.FRAUD_PROVIDER_BASE_URL,
         api_key=settings.FRAUD_API_KEY,
         timeout_seconds=settings.FRAUD_TIMEOUT_SECONDS,
     )
+
+
+def get_fraud_provider_dependency(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> FraudProvider:
+    """FastAPI dependency returning the raw FraudProvider for DB cache-aside lookups."""
+    return get_raw_fraud_provider(settings)
+
+
+def get_fraud_provider(settings: Settings) -> FraudProvider:
+    """Return a CachedFraudProvider wrapping the env-driven HttpFraudProvider."""
+    http_provider = get_raw_fraud_provider(settings)
     return CachedFraudProvider(
         provider=http_provider,
         cache=_DEFAULT_FRAUD_CACHE,

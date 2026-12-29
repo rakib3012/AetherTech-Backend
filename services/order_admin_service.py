@@ -491,6 +491,10 @@ async def list_admin_orders(
                 payment_method=order.payment_method,
                 item_count=item_count,
                 cancel_requested=order.id in cancel_requested_ids,
+                risk_score=order.risk_assessment.score if order.risk_assessment else None,
+                external_ratio=(
+                    order.risk_assessment.external_ratio if order.risk_assessment else None
+                ),
                 created_at=order.created_at,
             )
             for order, item_count in rows

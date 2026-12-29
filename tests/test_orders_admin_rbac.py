@@ -23,6 +23,7 @@ from models.order_item import OrderItem
 from models.order_return import OrderReturn
 from models.product import Product
 from models.product_variant import ProductVariant
+from models.risk_assessment import RiskAssessment
 from models.stock_ledger import StockLedger
 from models.stock_reservation import StockReservation
 from repositories import inventory_repository, order_repository
@@ -1076,3 +1077,40 @@ async def test_public_checkout_stores_ip_and_admin_detail(
     assert len(body["timeline"]) == 1
     assert body["duplicate_of_order_number"] is None
     assert body["payment_method"] == "cod"
+
+
+async def test_admin_order_list_exposes_risk_score_and_external_ratio(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    _, variant = await _make_product(db_session, slug="list-risk", stock=10, price="750.00")
+    order_with_risk, _ = await _create_order_direct(
+        db_session,
+        variant=variant,
+        phone="01890000001",
+    )
+    order_without_risk, _ = await _create_order_direct(
+        db_session,
+        variant=variant,
+        phone="01890000002",
+    )
+    db_session.add(
+        RiskAssessment(
+            order_id=order_with_risk.id,
+            score=72,
+            band="High",
+            reasons=[{"code": "low_external_ratio", "label": "Low courier delivery ratio"}],
+            external_ratio=Decimal("42.50"),
+        )
+    )
+    await db_session.commit()
+
+    _, headers = await _login_admin(client, db_session, role=ROLE_ADMIN, suffix="list-risk")
+    response = await client.get("/api/v1/admin/orders", headers=headers)
+    assert response.status_code == 200, response.text
+    items_by_id = {item["id"]: item for item in response.json()["items"]}
+
+    assert items_by_id[order_with_risk.id]["risk_score"] == 72
+    assert items_by_id[order_with_risk.id]["external_ratio"] == "42.50"
+    assert items_by_id[order_without_risk.id]["risk_score"] is None
+    assert items_by_id[order_without_risk.id]["external_ratio"] is None

@@ -10,6 +10,7 @@ from core.config import Settings, get_settings
 from core.constants import REGISTER_RATE_LIMIT_MAX_ATTEMPTS, REGISTER_RATE_LIMIT_WINDOW_SECONDS
 from core.database import get_db
 from core.security import rate_limiter
+from integrations.fraud_provider import FraudProvider, get_fraud_provider_dependency
 from schemas.order import OrderCreateRequest, OrderCreateResponse
 from services.auth_service import CustomerSessionContext
 from services.order_service import create_public_order
@@ -29,6 +30,7 @@ async def create_order(
         Header(alias="Idempotency-Key", min_length=1, max_length=200),
     ],
     customer: Annotated[CustomerSessionContext | None, Depends(get_optional_current_customer)],
+    fraud_provider: Annotated[FraudProvider, Depends(get_fraud_provider_dependency)],
 ) -> OrderCreateResponse:
     """Create a COD order with server-owned totals and idempotent replay."""
     client_ip = get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS)
@@ -44,4 +46,5 @@ async def create_order(
         user_id=customer.user.id if customer is not None else None,
         ip=client_ip,
         user_agent=request.headers.get("user-agent"),
+        fraud_provider=fraud_provider,
     )

@@ -60,6 +60,8 @@ class AdminOrderListItem(BaseModel):
     payment_method: str
     item_count: int
     cancel_requested: bool = False
+    risk_score: int | None = None
+    external_ratio: Decimal | None = None
     created_at: datetime
 
 

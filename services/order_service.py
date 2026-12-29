@@ -19,6 +19,7 @@ from core.constants import (
     SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
 )
 from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
+from integrations.fraud_provider import FraudProvider
 from models.coupon import Coupon
 from models.order import Order
 from models.order_history import OrderStatusHistory
@@ -44,7 +45,11 @@ from services.inventory_service import (
     confirm_deduct_stock_for_order,
     reserve_stock_for_order,
 )
-from services.risk_service import assess_and_store_order_risk
+from services.risk_service import (
+    assess_and_store_order_risk,
+    fetch_fraud_check_with_db_cache,
+    persist_fraud_cache_result,
+)
 from services.storefront_service import validate_cart
 from utils.phone import normalize_bd_phone
 
@@ -118,6 +123,7 @@ async def create_public_order(
     user_id: int | None = None,
     ip: str | None = None,
     user_agent: str | None = None,
+    fraud_provider: FraudProvider | None = None,
 ) -> OrderCreateResponse:
     """Create a guest COD order atomically and retain its first response for replay."""
     normalized_phone = normalize_bd_phone(payload.phone)
@@ -131,6 +137,13 @@ async def create_public_order(
     existing_response = await _load_idempotent_response(db, key=idempotency_key)
     if existing_response is not None:
         return existing_response
+
+    # Fetch external delivery ratio (cache-aside, fail-open) BEFORE acquiring any DB row locks.
+    fraud_result, should_persist_cache = await fetch_fraud_check_with_db_cache(
+        db,
+        phone=normalized_phone,
+        fraud_provider=fraud_provider,
+    )
 
     try:
         await order_repository.create_idempotency_key(
@@ -352,12 +365,19 @@ async def create_public_order(
                 note="Order placed.",
             ),
         )
+        if should_persist_cache and fraud_result is not None:
+            await persist_fraud_cache_result(
+                db,
+                phone=normalized_phone,
+                result=fraud_result,
+            )
         assessment = await assess_and_store_order_risk(
             db,
             order,
             duplicate_override=payload.duplicate_override,
             is_blacklisted=is_blacklisted,
             is_whitelisted=is_whitelisted,
+            fraud_result=fraud_result,
         )
         if (
             await _auto_confirm_low_risk_enabled(db)

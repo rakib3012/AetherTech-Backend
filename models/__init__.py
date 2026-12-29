@@ -18,6 +18,7 @@ from models.coupon_redemption import CouponRedemption
 from models.customer import CustomerProfile
 from models.customer_session import CustomerSession
 from models.faq import Faq
+from models.fraud_check_cache import FraudCheckCache
 from models.idempotency import IdempotencyKey
 from models.order import Order
 from models.order_history import OrderStatusHistory
@@ -58,6 +59,7 @@ __all__ = [
     "CustomerProfile",
     "CustomerSession",
     "Faq",
+    "FraudCheckCache",
     "IdempotencyKey",
     "Order",
     "OrderItem",
