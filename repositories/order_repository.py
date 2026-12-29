@@ -169,14 +169,14 @@ def _escape_like(value: str) -> str:
     return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _apply_admin_order_filters(
-    stmt: Select[Any],
+def _apply_admin_order_filters[*Ts](
+    stmt: Select[*Ts],
     *,
     status: str | None,
     search: str | None,
     product_id: int | None,
     ids: Sequence[int] | None,
-) -> Select[Any]:
+) -> Select[*Ts]:
     stmt = stmt.where(Order.deleted_at.is_(None))
     if status:
         stmt = stmt.where(Order.status == status)
