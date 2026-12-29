@@ -24,6 +24,7 @@ from models.order import Order
 from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
 from repositories import (
+    blacklist_repository,
     coupon_repository,
     inventory_repository,
     order_repository,
@@ -310,6 +311,10 @@ async def create_public_order(
                 discount_amount=coupon_discount,
             )
 
+        blacklist_entry = await blacklist_repository.get_by_phone(db, normalized_phone)
+        is_blacklisted = blacklist_entry is not None and not blacklist_entry.is_whitelisted
+        is_whitelisted = blacklist_entry is not None and blacklist_entry.is_whitelisted
+
         order_stock_items = [
             OrderStockItem(variant_id=item.variant_id, qty=item.quantity)
             for item in payload.items
@@ -319,7 +324,7 @@ async def create_public_order(
             order_id=order.id,
             phone=normalized_phone,
             items=order_stock_items,
-            is_blacklisted=False,
+            is_blacklisted=is_blacklisted,
         )
 
         for item in payload.items:
@@ -351,6 +356,8 @@ async def create_public_order(
             db,
             order,
             duplicate_override=payload.duplicate_override,
+            is_blacklisted=is_blacklisted,
+            is_whitelisted=is_whitelisted,
         )
         if (
             await _auto_confirm_low_risk_enabled(db)

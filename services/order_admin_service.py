@@ -12,7 +12,7 @@ from typing import Literal, cast
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from core.constants import ROLE_OPERATOR
+from core.constants import ROLE_OPERATOR, TRUST_LEVEL_TRUSTED, TRUST_LEVEL_VIP
 from core.exceptions import (
     ConflictError,
     NotFoundError,
@@ -41,6 +41,7 @@ from models.order_note import OrderNote
 from models.order_return import OrderReturn
 from repositories import (
     audit_repository,
+    blacklist_repository,
     coupon_repository,
     inventory_repository,
     order_repository,
@@ -161,12 +162,18 @@ async def _get_order_trust_level(db: AsyncSession, order: Order) -> str:
         phone=order.phone,
         exclude_order_id=order.id,
     )
-    return derive_trust_level(
+    entry = await blacklist_repository.get_by_phone(db, order.phone)
+    is_blacklisted = entry is not None and not entry.is_whitelisted
+    is_whitelisted = entry is not None and entry.is_whitelisted
+    trust_level = derive_trust_level(
         delivered_count=delivered_count,
         returned_or_fake_count=returned_or_fake_count,
         delivered_spend=delivered_spend,
-        is_blacklisted=False,
+        is_blacklisted=is_blacklisted,
     )
+    if is_whitelisted and not is_blacklisted and trust_level != TRUST_LEVEL_VIP:
+        return TRUST_LEVEL_TRUSTED
+    return trust_level
 
 
 def _allowed_transitions(perms: frozenset[str], order: Order) -> list[AdminOrderStatus]:
@@ -697,7 +704,15 @@ async def update_order_details(
             order.customer_profile_id = profile.id
 
         if order.total != before_total:
-            await reapply_value_rules_on_order_edit(db, order)
+            blacklist_entry = await blacklist_repository.get_by_phone(db, order.phone)
+            is_blacklisted = blacklist_entry is not None and not blacklist_entry.is_whitelisted
+            is_whitelisted = blacklist_entry is not None and blacklist_entry.is_whitelisted
+            await reapply_value_rules_on_order_edit(
+                db,
+                order,
+                is_blacklisted=is_blacklisted,
+                is_whitelisted=is_whitelisted,
+            )
 
         order.updated_at = utc_now()
         after: dict[str, object] = {
@@ -1100,6 +1115,9 @@ async def create_custom_order(
             user_agent=None,
         )
         await order_repository.create_order(db, order)
+        blacklist_entry = await blacklist_repository.get_by_phone(db, normalized_phone)
+        is_blacklisted = blacklist_entry is not None and not blacklist_entry.is_whitelisted
+        is_whitelisted = blacklist_entry is not None and blacklist_entry.is_whitelisted
         await reserve_stock_for_order(
             db,
             order_id=order.id,
@@ -1108,7 +1126,7 @@ async def create_custom_order(
                 OrderStockItem(variant_id=item.variant_id, qty=item.quantity)
                 for item in payload.items
             ],
-            is_blacklisted=False,
+            is_blacklisted=is_blacklisted,
         )
         for item in payload.items:
             source_variant = locked_by_id[item.variant_id]
@@ -1135,7 +1153,12 @@ async def create_custom_order(
                 note="Custom order created by staff.",
             ),
         )
-        await assess_and_store_order_risk(db, order)
+        await assess_and_store_order_risk(
+            db,
+            order,
+            is_blacklisted=is_blacklisted,
+            is_whitelisted=is_whitelisted,
+        )
         await audit_repository.create_audit_log(
             db,
             actor_type="admin",

@@ -1,19 +1,43 @@
-"""Risk scoring engine, value-rule band overrides, and stored assessment helpers (T17)."""
+"""Risk scoring engine, value-rule band overrides, and Risk Center services (T17, T19)."""
 
 from __future__ import annotations
 
+import json
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta, timezone
-from decimal import Decimal
-from typing import Any, Literal
+from decimal import Decimal, InvalidOperation
+from typing import Any, Literal, cast
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.constants import (
+    DEFAULT_FAKE_BLACKLIST_THRESHOLD,
+    SETTING_RISK_RULES,
+    TRUST_LEVEL_TRUSTED,
+    TRUST_LEVEL_VIP,
+)
+from core.exceptions import NotFoundError, PermissionDeniedError, ValidationDomainError
+from core.permissions import CUSTOMER_BLOCK, SETTINGS_MANAGE
+from models.admin import AdminUser
 from models.base import utc_now
 from models.order import Order
 from models.risk_assessment import RiskAssessment
-from repositories import risk_repository
+from repositories import audit_repository, blacklist_repository, risk_repository, setting_repository
+from schemas.risk import (
+    BlacklistEntryCreateRequest,
+    BlacklistEntryResponse,
+    BlacklistListResponse,
+    BlacklistSuggestionItem,
+    BlacklistSuggestionListResponse,
+    FlaggedOrderItem,
+    FlaggedOrderListResponse,
+    FlaggedOrderReasonItem,
+    RiskRulesResponse,
+    RiskRulesUpdateRequest,
+)
+from services.auth_service import get_admin_permissions
+from utils.phone import normalize_bd_phone
 
 RiskBand = Literal["Low", "Medium", "High"]
 TrustLevel = Literal["New", "Trusted", "VIP", "Flagged"]
@@ -177,6 +201,7 @@ class RiskSignalInput:
     returned_or_fake_orders_count: int = 0
     delivered_spend: Decimal = Decimal("0.00")
     is_blacklisted: bool = False
+    is_whitelisted: bool = False
     trust_level: TrustLevel | None = None
     distinct_addresses_30d: int = 1
     distinct_phones_for_address: int = 1
@@ -305,6 +330,9 @@ def calculate_risk_assessment(
             trust_level="Flagged",
         )
 
+    if signals.is_whitelisted and trust_level != TRUST_LEVEL_VIP:
+        trust_level = cast(TrustLevel, TRUST_LEVEL_TRUSTED)
+
     raw_score = config.base_score
     reasons: list[dict[str, Any]] = [
         {
@@ -313,6 +341,14 @@ def calculate_risk_assessment(
             "points": config.base_score,
         }
     ]
+    if signals.is_whitelisted:
+        reasons.append(
+            {
+                "code": "phone_whitelisted",
+                "label": "Phone is whitelisted",
+                "points": 0,
+            }
+        )
 
     if signals.delivered_orders_count > 0:
         delivered_pts = max(
@@ -481,17 +517,492 @@ def calculate_risk_assessment(
     )
 
 
+def _config_to_dict(config: RiskConfig, fake_blacklist_threshold: int) -> dict[str, Any]:
+    return {
+        "base_score": config.base_score,
+        "delivered_order_delta": config.delivered_order_delta,
+        "delivered_floor": config.delivered_floor,
+        "returned_or_fake_delta": config.returned_or_fake_delta,
+        "returned_or_fake_cap": config.returned_or_fake_cap,
+        "new_customer_high_value_points": config.new_customer_high_value_points,
+        "phone_multi_address_threshold": config.phone_multi_address_threshold,
+        "phone_multi_address_points": config.phone_multi_address_points,
+        "address_multi_phone_threshold": config.address_multi_phone_threshold,
+        "address_multi_phone_points": config.address_multi_phone_points,
+        "district_mismatch_points": config.district_mismatch_points,
+        "quantity_limit": config.quantity_limit,
+        "high_quantity_points": config.high_quantity_points,
+        "late_night_min_items": config.late_night_min_items,
+        "late_night_points": config.late_night_points,
+        "ip_multi_phone_threshold": config.ip_multi_phone_threshold,
+        "ip_multi_phone_points": config.ip_multi_phone_points,
+        "external_ratio_threshold": str(config.external_ratio_threshold.quantize(Decimal("0.01"))),
+        "low_external_ratio_points": config.low_external_ratio_points,
+        "strict_mode": config.strict_mode,
+        "strict_mode_no_record_points": config.strict_mode_no_record_points,
+        "duplicate_override_points": config.duplicate_override_points,
+        "low_band_max": config.low_band_max,
+        "medium_band_max": config.medium_band_max,
+        "fake_blacklist_threshold": fake_blacklist_threshold,
+    }
+
+
+def _config_to_response(config: RiskConfig, fake_blacklist_threshold: int) -> RiskRulesResponse:
+    return RiskRulesResponse(
+        base_score=config.base_score,
+        delivered_order_delta=config.delivered_order_delta,
+        delivered_floor=config.delivered_floor,
+        returned_or_fake_delta=config.returned_or_fake_delta,
+        returned_or_fake_cap=config.returned_or_fake_cap,
+        new_customer_high_value_points=config.new_customer_high_value_points,
+        phone_multi_address_threshold=config.phone_multi_address_threshold,
+        phone_multi_address_points=config.phone_multi_address_points,
+        address_multi_phone_threshold=config.address_multi_phone_threshold,
+        address_multi_phone_points=config.address_multi_phone_points,
+        district_mismatch_points=config.district_mismatch_points,
+        quantity_limit=config.quantity_limit,
+        high_quantity_points=config.high_quantity_points,
+        late_night_min_items=config.late_night_min_items,
+        late_night_points=config.late_night_points,
+        ip_multi_phone_threshold=config.ip_multi_phone_threshold,
+        ip_multi_phone_points=config.ip_multi_phone_points,
+        external_ratio_threshold=config.external_ratio_threshold.quantize(Decimal("0.01")),
+        low_external_ratio_points=config.low_external_ratio_points,
+        strict_mode=config.strict_mode,
+        strict_mode_no_record_points=config.strict_mode_no_record_points,
+        duplicate_override_points=config.duplicate_override_points,
+        low_band_max=config.low_band_max,
+        medium_band_max=config.medium_band_max,
+        fake_blacklist_threshold=fake_blacklist_threshold,
+    )
+
+
+def _parse_int(data: dict[str, Any], key: str, default: int) -> int:
+    raw = data.get(key)
+    if isinstance(raw, bool) or raw is None:
+        return default
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, str):
+        try:
+            return int(raw.strip())
+        except ValueError:
+            return default
+    return default
+
+
+def _parse_decimal(data: dict[str, Any], key: str, default: Decimal) -> Decimal:
+    raw = data.get(key)
+    if isinstance(raw, bool) or raw is None:
+        return default
+    try:
+        return Decimal(str(raw)).quantize(Decimal("0.01"))
+    except (InvalidOperation, ValueError):
+        return default
+
+
+def _parse_bool(data: dict[str, Any], key: str, default: bool) -> bool:
+    raw = data.get(key)
+    if isinstance(raw, bool):
+        return raw
+    if isinstance(raw, str):
+        lowered = raw.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+    return default
+
+
+async def load_risk_config(db: AsyncSession) -> tuple[RiskConfig, int]:
+    """Load persisted risk rules from settings table, falling back cleanly to PRD 6.5 defaults."""
+    setting = await setting_repository.get_setting(db, SETTING_RISK_RULES)
+    if setting is None:
+        return DEFAULT_RISK_CONFIG, DEFAULT_FAKE_BLACKLIST_THRESHOLD
+
+    raw = setting.value
+    data: dict[str, Any] | None = None
+    if isinstance(raw, str):
+        try:
+            parsed = json.loads(raw)
+            if isinstance(parsed, dict):
+                data = parsed
+        except json.JSONDecodeError:
+            data = None
+    elif isinstance(raw, dict):
+        data = raw
+
+    if not data:
+        return DEFAULT_RISK_CONFIG, DEFAULT_FAKE_BLACKLIST_THRESHOLD
+
+    defaults = DEFAULT_RISK_CONFIG
+    low_band_max = _parse_int(data, "low_band_max", defaults.low_band_max)
+    medium_band_max = _parse_int(data, "medium_band_max", defaults.medium_band_max)
+    if not (0 <= low_band_max < medium_band_max < 100):
+        low_band_max = defaults.low_band_max
+        medium_band_max = defaults.medium_band_max
+
+    fake_threshold = max(
+        1,
+        _parse_int(data, "fake_blacklist_threshold", DEFAULT_FAKE_BLACKLIST_THRESHOLD),
+    )
+
+    config = RiskConfig(
+        base_score=_parse_int(data, "base_score", defaults.base_score),
+        delivered_order_delta=_parse_int(
+            data, "delivered_order_delta", defaults.delivered_order_delta
+        ),
+        delivered_floor=_parse_int(data, "delivered_floor", defaults.delivered_floor),
+        returned_or_fake_delta=_parse_int(
+            data, "returned_or_fake_delta", defaults.returned_or_fake_delta
+        ),
+        returned_or_fake_cap=_parse_int(
+            data, "returned_or_fake_cap", defaults.returned_or_fake_cap
+        ),
+        new_customer_high_value_points=_parse_int(
+            data,
+            "new_customer_high_value_points",
+            defaults.new_customer_high_value_points,
+        ),
+        phone_multi_address_threshold=_parse_int(
+            data,
+            "phone_multi_address_threshold",
+            defaults.phone_multi_address_threshold,
+        ),
+        phone_multi_address_points=_parse_int(
+            data,
+            "phone_multi_address_points",
+            defaults.phone_multi_address_points,
+        ),
+        address_multi_phone_threshold=_parse_int(
+            data,
+            "address_multi_phone_threshold",
+            defaults.address_multi_phone_threshold,
+        ),
+        address_multi_phone_points=_parse_int(
+            data,
+            "address_multi_phone_points",
+            defaults.address_multi_phone_points,
+        ),
+        district_mismatch_points=_parse_int(
+            data, "district_mismatch_points", defaults.district_mismatch_points
+        ),
+        quantity_limit=_parse_int(data, "quantity_limit", defaults.quantity_limit),
+        high_quantity_points=_parse_int(
+            data, "high_quantity_points", defaults.high_quantity_points
+        ),
+        late_night_min_items=_parse_int(
+            data, "late_night_min_items", defaults.late_night_min_items
+        ),
+        late_night_points=_parse_int(data, "late_night_points", defaults.late_night_points),
+        ip_multi_phone_threshold=_parse_int(
+            data, "ip_multi_phone_threshold", defaults.ip_multi_phone_threshold
+        ),
+        ip_multi_phone_points=_parse_int(
+            data, "ip_multi_phone_points", defaults.ip_multi_phone_points
+        ),
+        external_ratio_threshold=_parse_decimal(
+            data, "external_ratio_threshold", defaults.external_ratio_threshold
+        ),
+        low_external_ratio_points=_parse_int(
+            data, "low_external_ratio_points", defaults.low_external_ratio_points
+        ),
+        strict_mode=_parse_bool(data, "strict_mode", defaults.strict_mode),
+        strict_mode_no_record_points=_parse_int(
+            data,
+            "strict_mode_no_record_points",
+            defaults.strict_mode_no_record_points,
+        ),
+        duplicate_override_points=_parse_int(
+            data, "duplicate_override_points", defaults.duplicate_override_points
+        ),
+        low_band_max=low_band_max,
+        medium_band_max=medium_band_max,
+        medium_value_threshold=defaults.medium_value_threshold,
+        high_value_threshold=defaults.high_value_threshold,
+    )
+    return config, fake_threshold
+
+
+async def _ensure_permission(db: AsyncSession, actor: AdminUser, permission_key: str) -> None:
+    perms = frozenset(await get_admin_permissions(db, actor.role))
+    if permission_key not in perms:
+        raise PermissionDeniedError(f"Missing required permission: {permission_key}")
+
+
+async def get_risk_rules(db: AsyncSession) -> RiskRulesResponse:
+    """Return current configurable risk rules and fake-blacklist threshold."""
+    config, fake_threshold = await load_risk_config(db)
+    return _config_to_response(config, fake_threshold)
+
+
+async def update_risk_rules(
+    db: AsyncSession,
+    *,
+    payload: RiskRulesUpdateRequest,
+    actor: AdminUser,
+    ip_address: str,
+) -> RiskRulesResponse:
+    """Partially update risk scoring rules (Super Admin settings:manage) with audit log."""
+    await _ensure_permission(db, actor, SETTINGS_MANAGE)
+    fields = set(payload.model_fields_set)
+    if not fields:
+        raise ValidationDomainError("No risk rule fields were supplied for update.")
+
+    try:
+        current_config, current_threshold = await load_risk_config(db)
+        before_snapshot = _config_to_dict(current_config, current_threshold)
+
+        updates: dict[str, Any] = {}
+        new_threshold = current_threshold
+        for field_name in fields:
+            val = getattr(payload, field_name)
+            if val is None:
+                continue
+            if field_name == "fake_blacklist_threshold":
+                new_threshold = int(val)
+            else:
+                updates[field_name] = val
+
+        updated_config = replace(current_config, **updates)
+        if not (0 <= updated_config.low_band_max < updated_config.medium_band_max < 100):
+            raise ValidationDomainError(
+                "Band thresholds must satisfy 0 <= low_band_max < medium_band_max < 100.",
+                field_errors={
+                    "low_band_max": "Must be strictly less than medium_band_max.",
+                    "medium_band_max": "Must be greater than low_band_max and less than 100.",
+                },
+            )
+
+        after_snapshot = _config_to_dict(updated_config, new_threshold)
+        await setting_repository.upsert_setting(
+            db,
+            key=SETTING_RISK_RULES,
+            value=json.dumps(after_snapshot, sort_keys=True),
+        )
+        await audit_repository.create_audit_log(
+            db,
+            actor_type="admin",
+            actor_id=actor.id,
+            action="risk.rules_updated",
+            entity=f"setting:{SETTING_RISK_RULES}",
+            before=before_snapshot,
+            after=after_snapshot,
+            ip=ip_address,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return _config_to_response(updated_config, new_threshold)
+
+
+async def list_blacklist_entries(
+    db: AsyncSession,
+    *,
+    is_whitelisted: bool,
+    page: int,
+    page_size: int,
+    search: str | None = None,
+) -> BlacklistListResponse:
+    """Return paginated blacklist or whitelist entries."""
+    rows, total = await blacklist_repository.list_entries(
+        db,
+        is_whitelisted=is_whitelisted,
+        page=page,
+        page_size=page_size,
+        search=search,
+    )
+    return BlacklistListResponse(
+        items=[
+            BlacklistEntryResponse(
+                id=entry.id,
+                phone=entry.phone,
+                is_whitelisted=entry.is_whitelisted,
+                reason=entry.reason,
+                added_by=entry.added_by,
+                added_by_name=admin_name,
+                created_at=entry.created_at,
+                updated_at=entry.updated_at,
+            )
+            for entry, admin_name in rows
+        ],
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+async def add_blacklist_entry(
+    db: AsyncSession,
+    *,
+    payload: BlacklistEntryCreateRequest,
+    is_whitelisted: bool,
+    actor: AdminUser,
+    ip_address: str,
+) -> BlacklistEntryResponse:
+    """Add or move a phone number to the blacklist or whitelist with audit logging."""
+    await _ensure_permission(db, actor, CUSTOMER_BLOCK)
+    normalized_phone = normalize_bd_phone(payload.phone)
+    action = "risk.whitelist_added" if is_whitelisted else "risk.blacklist_added"
+    try:
+        entry, previous_state = await blacklist_repository.create_or_update_entry(
+            db,
+            phone=normalized_phone,
+            is_whitelisted=is_whitelisted,
+            reason=payload.reason,
+            added_by=actor.id,
+        )
+        await audit_repository.create_audit_log(
+            db,
+            actor_type="admin",
+            actor_id=actor.id,
+            action=action,
+            entity=f"blacklist:{entry.id}",
+            before=previous_state,
+            after={
+                "id": entry.id,
+                "phone": entry.phone,
+                "is_whitelisted": entry.is_whitelisted,
+                "reason": entry.reason,
+                "added_by": entry.added_by,
+            },
+            ip=ip_address,
+        )
+        response = BlacklistEntryResponse(
+            id=entry.id,
+            phone=entry.phone,
+            is_whitelisted=entry.is_whitelisted,
+            reason=entry.reason,
+            added_by=entry.added_by,
+            added_by_name=actor.name,
+            created_at=entry.created_at,
+            updated_at=entry.updated_at,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+    return response
+
+
+async def remove_blacklist_entry(
+    db: AsyncSession,
+    *,
+    entry_id: int,
+    is_whitelisted: bool,
+    actor: AdminUser,
+    ip_address: str,
+) -> None:
+    """Delete a blacklist or whitelist entry with audit logging."""
+    await _ensure_permission(db, actor, CUSTOMER_BLOCK)
+    action = "risk.whitelist_removed" if is_whitelisted else "risk.blacklist_removed"
+    label = "Whitelist" if is_whitelisted else "Blacklist"
+    try:
+        entry = await blacklist_repository.get_by_id(db, entry_id)
+        if entry is None or entry.is_whitelisted != is_whitelisted:
+            raise NotFoundError(f"{label} entry not found.")
+        before_snapshot: dict[str, object] = {
+            "id": entry.id,
+            "phone": entry.phone,
+            "is_whitelisted": entry.is_whitelisted,
+            "reason": entry.reason,
+            "added_by": entry.added_by,
+        }
+        await blacklist_repository.delete_entry(db, entry)
+        await audit_repository.create_audit_log(
+            db,
+            actor_type="admin",
+            actor_id=actor.id,
+            action=action,
+            entity=f"blacklist:{entry_id}",
+            before=before_snapshot,
+            after=None,
+            ip=ip_address,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+
+async def list_flagged_orders(
+    db: AsyncSession,
+    *,
+    band: RiskBand | None = None,
+    page: int = 1,
+    page_size: int = 20,
+    search: str | None = None,
+) -> FlaggedOrderListResponse:
+    """Return paginated flagged orders (default High + Medium bands) with risk details."""
+    rows, total = await blacklist_repository.list_flagged_orders(
+        db,
+        band=band,
+        page=page,
+        page_size=page_size,
+        search=search,
+    )
+    items: list[FlaggedOrderItem] = []
+    for order, assessment in rows:
+        reason_items = [
+            FlaggedOrderReasonItem(
+                code=str(r.get("code", "")),
+                label=str(r.get("label", "")),
+                points=int(r.get("points", 0)),
+            )
+            for r in list(assessment.reasons or [])
+            if isinstance(r, dict)
+        ]
+        items.append(
+            FlaggedOrderItem(
+                order_id=order.id,
+                order_number=order.order_number,
+                status=order.status,
+                customer_name=order.name,
+                phone=order.phone,
+                total=order.total,
+                score=assessment.score,
+                band=cast(RiskBand, assessment.band),
+                reasons=reason_items,
+                created_at=order.created_at,
+            )
+        )
+    return FlaggedOrderListResponse(
+        items=items,
+        total=total,
+        page=page,
+        page_size=page_size,
+    )
+
+
+async def list_blacklist_suggestions(db: AsyncSession) -> BlacklistSuggestionListResponse:
+    """Return phones meeting or exceeding the configured Fake-order blacklist threshold."""
+    _, threshold = await load_risk_config(db)
+    raw_items = await blacklist_repository.list_fake_blacklist_suggestions(
+        db,
+        min_fake_count=threshold,
+    )
+    return BlacklistSuggestionListResponse(
+        items=[BlacklistSuggestionItem(**item) for item in raw_items],
+        threshold=threshold,
+    )
+
+
 async def assess_and_store_order_risk(
     db: AsyncSession,
     order: Order,
     *,
     duplicate_override: bool = False,
     is_blacklisted: bool = False,
+    is_whitelisted: bool = False,
     external_delivery_ratio: Decimal | None = None,
     config: RiskConfig | None = None,
 ) -> RiskAssessment:
     """Compute and store/update the single RiskAssessment row within the caller's transaction."""
-    resolved_config = config or DEFAULT_RISK_CONFIG
+    if config is None:
+        resolved_config, _ = await load_risk_config(db)
+    else:
+        resolved_config = config
     now_utc = order.created_at or utc_now()
     if now_utc.tzinfo is None:
         now_utc = now_utc.replace(tzinfo=UTC)
@@ -545,6 +1056,7 @@ async def assess_and_store_order_risk(
         returned_or_fake_orders_count=returned_or_fake_count,
         delivered_spend=delivered_spend,
         is_blacklisted=is_blacklisted,
+        is_whitelisted=is_whitelisted,
         distinct_addresses_30d=distinct_addresses_30d,
         distinct_phones_for_address=distinct_phones_for_address,
         district_mismatch=detect_district_mismatch(order.district, order.address),
@@ -579,10 +1091,14 @@ async def reapply_value_rules_on_order_edit(
     order: Order,
     *,
     is_blacklisted: bool = False,
+    is_whitelisted: bool = False,
     config: RiskConfig | None = None,
 ) -> RiskAssessment | None:
     """Re-apply PRD 6.2 value rules to an existing RiskAssessment when order.total changes."""
-    resolved_config = config or DEFAULT_RISK_CONFIG
+    if config is None:
+        resolved_config, _ = await load_risk_config(db)
+    else:
+        resolved_config = config
     assessment = await risk_repository.get_by_order_id(db, order.id, for_update=True)
     if assessment is None:
         return None
@@ -610,13 +1126,17 @@ async def reapply_value_rules_on_order_edit(
         delivered_spend=delivered_spend,
         is_blacklisted=is_blacklisted,
     )
+    if is_whitelisted and not is_blacklisted and trust_level != TRUST_LEVEL_VIP:
+        trust_level = cast(TrustLevel, TRUST_LEVEL_TRUSTED)
 
     base_reasons = [
         reason
         for reason in list(assessment.reasons)
         if reason.get("code") not in _VALUE_RULE_CODES
     ]
-    base_band = _score_to_band(assessment.score, resolved_config)
+    base_band: RiskBand = (
+        "High" if is_blacklisted else _score_to_band(assessment.score, resolved_config)
+    )
     final_band, final_reasons = _apply_value_rules(
         band=base_band,
         reasons=base_reasons,
@@ -641,9 +1161,17 @@ __all__ = [
     "RiskConfig",
     "RiskSignalInput",
     "TrustLevel",
+    "add_blacklist_entry",
     "assess_and_store_order_risk",
     "calculate_risk_assessment",
     "derive_trust_level",
     "detect_district_mismatch",
+    "get_risk_rules",
+    "list_blacklist_entries",
+    "list_blacklist_suggestions",
+    "list_flagged_orders",
+    "load_risk_config",
     "reapply_value_rules_on_order_edit",
+    "remove_blacklist_entry",
+    "update_risk_rules",
 ]

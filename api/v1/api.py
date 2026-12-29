@@ -13,6 +13,7 @@ from api.v1.admin import dashboard as admin_dashboard
 from api.v1.admin import inventory as admin_inventory
 from api.v1.admin import orders as admin_orders
 from api.v1.admin import products as admin_products
+from api.v1.admin import risk as admin_risk
 from api.v1.admin import settings as admin_settings
 from api.v1.admin import users as admin_users
 from api.v1.endpoints import (
@@ -50,6 +51,7 @@ api_router.include_router(admin_products.router)
 api_router.include_router(admin_collections.router)
 api_router.include_router(admin_inventory.router)
 api_router.include_router(admin_orders.router)
+api_router.include_router(admin_risk.router)
 api_router.include_router(admin_coupons.router)
 api_router.include_router(admin_cms.router)
 api_router.include_router(admin_dashboard.router)

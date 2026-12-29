@@ -7,6 +7,7 @@ from models.attribute import AttributeDef
 from models.audit_log import AuditLog
 from models.banner import Banner
 from models.base import Base
+from models.blacklist import BlacklistEntry
 from models.brand import Brand
 from models.call_log import CallLog
 from models.category import Category
@@ -45,6 +46,7 @@ __all__ = [
     "AuditLog",
     "Banner",
     "Base",
+    "BlacklistEntry",
     "Brand",
     "CallLog",
     "Category",
