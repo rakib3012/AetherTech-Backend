@@ -28,6 +28,7 @@ from models.order_item import OrderItem
 from repositories import (
     blacklist_repository,
     coupon_repository,
+    incomplete_order_repository,
     inventory_repository,
     order_repository,
     setting_repository,
@@ -587,6 +588,11 @@ async def create_public_order(
         if record is None:
             raise RuntimeError("Idempotency record disappeared during order creation.")
         record.response = response.model_dump(mode="json")
+        await incomplete_order_repository.mark_converted_for_phone(
+            db,
+            phone=normalized_phone,
+            order_id=order.id,
+        )
         await db.flush()
         await db.commit()
         return response

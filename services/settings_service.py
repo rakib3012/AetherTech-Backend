@@ -18,6 +18,8 @@ from core.constants import (
     DEFAULT_CONTACT_WHATSAPP,
     DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS,
     DEFAULT_FREE_DELIVERY_THRESHOLD,
+    DEFAULT_INCOMPLETE_ORDER_RETENTION_DAYS,
+    DEFAULT_INCOMPLETE_ORDER_THROTTLE_SECONDS,
     DEFAULT_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     DEFAULT_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
     DEFAULT_WHATSAPP_ORDER_TEMPLATE,
@@ -32,6 +34,8 @@ from core.constants import (
     SETTING_DELIVERY_RATE_OUTSIDE_DHAKA,
     SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
     SETTING_FREE_DELIVERY_THRESHOLD,
+    SETTING_INCOMPLETE_ORDER_RETENTION_DAYS,
+    SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS,
     SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     SETTING_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
     SETTING_WHATSAPP_ORDER_TEMPLATE,
@@ -69,6 +73,8 @@ _ALL_SETTING_KEYS: tuple[str, ...] = (
     SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
     SETTING_AUTO_CONFIRM_LOW_RISK,
+    SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS,
+    SETTING_INCOMPLETE_ORDER_RETENTION_DAYS,
 )
 
 _FIELD_TO_SETTING_KEY: dict[str, str] = {
@@ -86,6 +92,8 @@ _FIELD_TO_SETTING_KEY: dict[str, str] = {
     "soft_lock_low_stock_threshold": SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     "duplicate_order_window_hours": SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
     "auto_confirm_low_risk": SETTING_AUTO_CONFIRM_LOW_RISK,
+    "incomplete_order_throttle_seconds": SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS,
+    "incomplete_order_retention_days": SETTING_INCOMPLETE_ORDER_RETENTION_DAYS,
 }
 
 _DECIMAL_FIELDS: frozenset[str] = frozenset(
@@ -215,6 +223,14 @@ async def _fetch_all_settings_from_db(db: AsyncSession) -> AdminSettingsResponse
             values.get(SETTING_AUTO_CONFIRM_LOW_RISK),
             DEFAULT_AUTO_CONFIRM_LOW_RISK,
         ),
+        incomplete_order_throttle_seconds=_parse_int(
+            values.get(SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS),
+            DEFAULT_INCOMPLETE_ORDER_THROTTLE_SECONDS,
+        ),
+        incomplete_order_retention_days=_parse_int(
+            values.get(SETTING_INCOMPLETE_ORDER_RETENTION_DAYS),
+            DEFAULT_INCOMPLETE_ORDER_RETENTION_DAYS,
+        ),
     )
 
 
@@ -246,6 +262,7 @@ async def get_public_settings(db: AsyncSession) -> PublicSettingsResponse:
         delivery_rate_dhaka=full.delivery_rate_dhaka,
         delivery_rate_outside_dhaka=full.delivery_rate_outside_dhaka,
         free_delivery_threshold=full.free_delivery_threshold,
+        incomplete_order_throttle_seconds=full.incomplete_order_throttle_seconds,
     )
 
 

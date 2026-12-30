@@ -22,6 +22,7 @@ from models.customer_session import CustomerSession
 from models.faq import Faq
 from models.fraud_check_cache import FraudCheckCache
 from models.idempotency import IdempotencyKey
+from models.incomplete_order import IncompleteOrder
 from models.order import Order
 from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
@@ -65,6 +66,7 @@ __all__ = [
     "Faq",
     "FraudCheckCache",
     "IdempotencyKey",
+    "IncompleteOrder",
     "Order",
     "OrderItem",
     "OrderNote",

@@ -23,6 +23,7 @@ class PublicSettingsResponse(BaseModel):
     delivery_rate_dhaka: Decimal | None
     delivery_rate_outside_dhaka: Decimal | None
     free_delivery_threshold: Decimal
+    incomplete_order_throttle_seconds: int = 10
 
 
 class AdminSettingsResponse(PublicSettingsResponse):
@@ -32,6 +33,7 @@ class AdminSettingsResponse(PublicSettingsResponse):
     soft_lock_low_stock_threshold: int
     duplicate_order_window_hours: int
     auto_confirm_low_risk: bool = False
+    incomplete_order_retention_days: int = 30
 
 
 class AdminSettingsUpdateRequest(BaseModel):
@@ -68,6 +70,8 @@ class AdminSettingsUpdateRequest(BaseModel):
     soft_lock_low_stock_threshold: int | None = Field(default=None, ge=0, le=1000)
     duplicate_order_window_hours: int | None = Field(default=None, ge=1, le=720)
     auto_confirm_low_risk: bool | None = None
+    incomplete_order_throttle_seconds: int | None = Field(default=None, ge=3, le=120)
+    incomplete_order_retention_days: int | None = Field(default=None, ge=1, le=365)
 
     @field_validator(
         "announcement_bar_text",
@@ -96,6 +100,8 @@ class AdminSettingsUpdateRequest(BaseModel):
         "soft_lock_reserve_window_minutes",
         "soft_lock_low_stock_threshold",
         "duplicate_order_window_hours",
+        "incomplete_order_throttle_seconds",
+        "incomplete_order_retention_days",
         mode="before",
     )
     @classmethod
