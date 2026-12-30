@@ -12,9 +12,11 @@ from models.brand import Brand
 from models.call_log import CallLog
 from models.category import Category
 from models.collection import Collection, CollectionProduct
+from models.consignment import Consignment
 from models.contact_message import ContactMessage
 from models.coupon import Coupon
 from models.coupon_redemption import CouponRedemption
+from models.courier_event import CourierEvent
 from models.customer import CustomerProfile
 from models.customer_session import CustomerSession
 from models.faq import Faq
@@ -53,9 +55,11 @@ __all__ = [
     "Category",
     "Collection",
     "CollectionProduct",
+    "Consignment",
     "ContactMessage",
     "Coupon",
     "CouponRedemption",
+    "CourierEvent",
     "CustomerProfile",
     "CustomerSession",
     "Faq",

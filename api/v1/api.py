@@ -9,6 +9,7 @@ from api.v1.admin import categories as admin_categories
 from api.v1.admin import cms as admin_cms
 from api.v1.admin import collections as admin_collections
 from api.v1.admin import coupons as admin_coupons
+from api.v1.admin import courier as admin_courier
 from api.v1.admin import dashboard as admin_dashboard
 from api.v1.admin import inventory as admin_inventory
 from api.v1.admin import orders as admin_orders
@@ -24,6 +25,7 @@ from api.v1.endpoints import (
     categories,
     cms,
     collections,
+    courier_webhook,
     customer,
     orders,
     products,
@@ -40,6 +42,7 @@ api_router.include_router(collections.router)
 api_router.include_router(products.router)
 api_router.include_router(cart.router)
 api_router.include_router(orders.router)
+api_router.include_router(courier_webhook.router)
 api_router.include_router(cms.router)
 api_router.include_router(settings.router)
 api_router.include_router(admin_auth.router)
@@ -51,6 +54,7 @@ api_router.include_router(admin_products.router)
 api_router.include_router(admin_collections.router)
 api_router.include_router(admin_inventory.router)
 api_router.include_router(admin_orders.router)
+api_router.include_router(admin_courier.router)
 api_router.include_router(admin_risk.router)
 api_router.include_router(admin_coupons.router)
 api_router.include_router(admin_cms.router)

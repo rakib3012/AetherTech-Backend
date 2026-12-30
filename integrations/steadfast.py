@@ -5,11 +5,12 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import Annotated, Any, Protocol
 
 import httpx
+from fastapi import Depends
 
-from core.config import Settings
+from core.config import Settings, get_settings
 from core.exceptions import IntegrationError
 from integrations.http_client import AsyncHttpClient
 
@@ -312,6 +313,15 @@ class FakeCourierAdapter:
         return await self.get_status_by_cid(cid)
 
 
+def is_courier_configured(settings: Settings) -> bool:
+    """Return True when Steadfast base URL and merchant credentials are configured."""
+    return bool(
+        settings.STEADFAST_BASE_URL.strip()
+        and settings.STEADFAST_API_KEY.strip()
+        and settings.STEADFAST_SECRET_KEY.strip()
+    )
+
+
 def get_courier_adapter(settings: Settings) -> CourierInterface:
     """Return the configured CourierInterface implementation."""
     return SteadfastCourierAdapter(
@@ -320,3 +330,12 @@ def get_courier_adapter(settings: Settings) -> CourierInterface:
         secret_key=settings.STEADFAST_SECRET_KEY,
         timeout_seconds=settings.STEADFAST_TIMEOUT_SECONDS,
     )
+
+
+def get_courier_dependency(
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> CourierInterface | None:
+    """FastAPI dependency returning a configured courier adapter or None when unconfigured."""
+    if not is_courier_configured(settings):
+        return None
+    return get_courier_adapter(settings)

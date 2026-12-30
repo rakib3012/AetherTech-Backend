@@ -8,6 +8,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from schemas.courier import ConsignmentRead
+
 AdminOrderStatus = Literal[
     "Pending",
     "Confirmed",
@@ -193,6 +195,7 @@ class AdminOrderDetailResponse(BaseModel):
     confirm_blocked_reason: str | None = None
     cancel_requested: bool = False
     cancel_request_note: str | None = None
+    consignment: ConsignmentRead | None = None
 
 
 class AdminOrderStatusUpdateRequest(BaseModel):

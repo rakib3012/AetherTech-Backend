@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta, timezone
 from decimal import Decimal
@@ -15,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from core.constants import ROLE_OPERATOR, TRUST_LEVEL_TRUSTED, TRUST_LEVEL_VIP
 from core.exceptions import (
     ConflictError,
+    IntegrationError,
     NotFoundError,
     PermissionDeniedError,
     ValidationDomainError,
@@ -32,6 +34,7 @@ from core.permissions import (
     ORDER_RECORD_RETURN,
     ORDER_UPDATE_STATUS,
 )
+from integrations.steadfast import CourierInterface
 from models.admin import AdminUser
 from models.base import utc_now
 from models.order import Order
@@ -43,6 +46,7 @@ from repositories import (
     audit_repository,
     blacklist_repository,
     coupon_repository,
+    courier_repository,
     inventory_repository,
     order_repository,
     risk_repository,
@@ -70,6 +74,7 @@ from schemas.order_admin import (
     OrderReturnReason,
 )
 from schemas.storefront import CartValidateRequest, CartValidationItem
+from services import courier_service
 from services.auth_service import get_admin_permissions
 from services.customer_service import CANCEL_REQUEST_NOTE_PREFIX
 from services.inventory_service import (
@@ -127,6 +132,7 @@ _TIMELINE_EVENT_ORDER: dict[str, int] = {
 }
 # Bangladesh has no daylight saving; a fixed UTC+6 offset avoids a tzdata dependency.
 _DHAKA_TZ = timezone(timedelta(hours=6), name="Asia/Dhaka")
+logger = logging.getLogger(__name__)
 
 
 def _as_utc(dt: datetime) -> datetime:
@@ -274,6 +280,16 @@ async def _build_detail(
     coupon_code = coupon_redemption[0] if coupon_redemption is not None else None
     coupon_discount = (
         coupon_redemption[1] if coupon_redemption is not None else Decimal("0.00")
+    )
+    consignment_row = await courier_repository.get_consignment_by_order_id(
+        db,
+        order.id,
+        load_events=True,
+    )
+    consignment_dto = (
+        courier_service.serialize_consignment(consignment_row)
+        if consignment_row is not None
+        else None
     )
 
     trust_level = await _get_order_trust_level(db, order)
@@ -438,6 +454,7 @@ async def _build_detail(
         confirm_blocked_reason=confirm_blocked_reason,
         cancel_requested=cancel_request_note is not None,
         cancel_request_note=cancel_request_note,
+        consignment=consignment_dto,
     )
 
 
@@ -512,9 +529,11 @@ async def update_order_status(
     payload: AdminOrderStatusUpdateRequest,
     actor: AdminUser,
     ip: str,
+    courier_adapter: CourierInterface | None = None,
 ) -> AdminOrderDetailResponse:
     """Apply a state machine transition with value rules and stock side effects."""
     perms = await _permissions(db, actor)
+    confirmed_successfully = False
     try:
         order = await order_repository.get_order_by_id(db, order_id, for_update=True)
         if order is None:
@@ -539,8 +558,10 @@ async def update_order_status(
                 final_status = "Hold"
                 short_note = result.note or "Insufficient usable stock."
                 note = f"{note} — {short_note}" if note else short_note
-            elif order.total >= _MEDIUM_VALUE_THRESHOLD:
-                action = "order.high_value_confirm"
+            else:
+                confirmed_successfully = True
+                if order.total >= _MEDIUM_VALUE_THRESHOLD:
+                    action = "order.high_value_confirm"
 
         if target in ("Cancelled", "Fake"):
             reason = "order_cancel_restore" if target == "Cancelled" else "order_fake_restore"
@@ -588,6 +609,23 @@ async def update_order_status(
     except Exception:
         await db.rollback()
         raise
+
+    if confirmed_successfully and courier_adapter is not None and ORDER_DISPATCH in perms:
+        try:
+            await courier_service.dispatch_order_to_courier(
+                db,
+                order_id=order_id,
+                actor=actor,
+                ip=ip,
+                courier_adapter=courier_adapter,
+            )
+        except IntegrationError:
+            logger.warning(
+                "Auto-dispatch to Steadfast failed after order confirmation; "
+                "order remains Confirmed for manual retry",
+                extra={"order_id": order_id},
+            )
+
     return await get_admin_order_detail(db, order_id=order_id, actor=actor)
 
 

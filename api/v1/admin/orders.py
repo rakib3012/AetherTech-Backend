@@ -18,6 +18,7 @@ from core.permissions import (
     ORDER_UPDATE_STATUS,
     ORDER_VIEW,
 )
+from integrations.steadfast import CourierInterface, get_courier_dependency
 from schemas.common import MessageResponse
 from schemas.order_admin import (
     AdminOrderCallLogCreateRequest,
@@ -178,6 +179,7 @@ async def update_order_status(
     _csrf: Annotated[None, Depends(require_admin_csrf)],
     db: Annotated[AsyncSession, Depends(get_db)],
     settings: Annotated[Settings, Depends(get_settings)],
+    courier_adapter: Annotated[CourierInterface | None, Depends(get_courier_dependency)],
 ) -> AdminOrderDetailResponse:
     """Apply a state machine status transition with value and stock rules."""
     return await order_admin_service.update_order_status(
@@ -186,6 +188,7 @@ async def update_order_status(
         payload=payload,
         actor=principal.admin,
         ip=get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS),
+        courier_adapter=courier_adapter,
     )
 
 
