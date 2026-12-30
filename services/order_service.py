@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import secrets
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Literal, cast
 
@@ -37,6 +38,8 @@ from schemas.order import (
     OrderCreateItemResponse,
     OrderCreateRequest,
     OrderCreateResponse,
+    OrderTrackingResponse,
+    OrderTrackingStep,
 )
 from schemas.storefront import CartValidateRequest, CartValidationItem
 from services.coupon_service import evaluate_coupon_discount
@@ -61,6 +64,149 @@ _ACTIVE_ORDER_STATUSES = (
     "Shipped",
 )
 _ORDER_NUMBER_ALPHABET = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ"
+_ORDER_STATUS_FAKE = "Fake"
+TRACK_ORDER_NOT_FOUND_MESSAGE = (
+    "We could not find an order matching that order number and phone number."
+)
+_TRACKING_STANDARD_STEPS: tuple[tuple[str, str, str], ...] = (
+    ("Pending", "placed", "Placed"),
+    ("Confirmed", "confirmed", "Confirmed"),
+    ("Sent to courier", "handed_to_courier", "Handed to courier"),
+    ("Shipped", "in_transit", "In transit"),
+    ("Delivered", "delivered", "Delivered"),
+)
+_TRACKING_EXCEPTION_STEPS: dict[str, tuple[str, str]] = {
+    "Hold": ("hold", "Hold"),
+    "Returned": ("returned", "Returned"),
+    "Cancelled": ("cancelled", "Cancelled"),
+}
+
+
+def mask_customer_name(full_name: str) -> str:
+    """Mask each whitespace-separated word of a customer name for public tracking."""
+    words = full_name.strip().split()
+    if not words:
+        return "Customer"
+    masked_words: list[str] = []
+    for word in words:
+        if len(word) >= 3:
+            masked_words.append(f"{word[:2]}***")
+        elif len(word) == 2:
+            masked_words.append(f"{word[0]}***")
+        else:
+            masked_words.append("*")
+    return " ".join(masked_words)
+
+
+async def track_public_order(
+    db: AsyncSession,
+    *,
+    order_number: str,
+    phone: str,
+) -> OrderTrackingResponse:
+    """Look up a non-deleted, non-Fake order by order number and phone with neutral errors."""
+    normalized_order_number = order_number.strip().upper()
+    if not normalized_order_number:
+        raise NotFoundError(TRACK_ORDER_NOT_FOUND_MESSAGE)
+
+    try:
+        normalized_phone = normalize_bd_phone(phone)
+    except (ValidationDomainError, ValueError) as exc:
+        raise NotFoundError(TRACK_ORDER_NOT_FOUND_MESSAGE) from exc
+
+    order = await order_repository.get_order_by_number_for_tracking(
+        db,
+        normalized_order_number,
+    )
+    if (
+        order is None
+        or order.status == _ORDER_STATUS_FAKE
+        or not hmac.compare_digest(order.phone, normalized_phone)
+    ):
+        raise NotFoundError(TRACK_ORDER_NOT_FOUND_MESSAGE)
+
+    ordered_history = sorted(order.history, key=lambda entry: (entry.created_at, entry.id))
+    status_timestamps: dict[str, datetime] = {}
+    for entry in ordered_history:
+        status_timestamps[entry.to_status] = entry.created_at
+
+    standard_index_by_status = {
+        internal_status: idx
+        for idx, (internal_status, _key, _label) in enumerate(_TRACKING_STANDARD_STEPS)
+    }
+
+    timeline: list[OrderTrackingStep] = []
+    if order.status in standard_index_by_status:
+        active_index = standard_index_by_status[order.status]
+        status_label = _TRACKING_STANDARD_STEPS[active_index][2]
+        for idx, (internal_status, key, label) in enumerate(_TRACKING_STANDARD_STEPS):
+            completed = idx <= active_index
+            current = idx == active_index
+            timestamp = (
+                order.created_at
+                if key == "placed"
+                else (status_timestamps.get(internal_status) if completed else None)
+            )
+            timeline.append(
+                OrderTrackingStep(
+                    key=key,
+                    label=label,
+                    completed=completed,
+                    current=current,
+                    timestamp=timestamp,
+                )
+            )
+    elif order.status in _TRACKING_EXCEPTION_STEPS:
+        exc_key, exc_label = _TRACKING_EXCEPTION_STEPS[order.status]
+        status_label = exc_label
+        for internal_status, key, label in _TRACKING_STANDARD_STEPS:
+            if key == "placed":
+                completed = True
+                timestamp = order.created_at
+            else:
+                timestamp = status_timestamps.get(internal_status)
+                completed = timestamp is not None
+            timeline.append(
+                OrderTrackingStep(
+                    key=key,
+                    label=label,
+                    completed=completed,
+                    current=False,
+                    timestamp=timestamp,
+                )
+            )
+        timeline.append(
+            OrderTrackingStep(
+                key=exc_key,
+                label=exc_label,
+                completed=True,
+                current=True,
+                timestamp=status_timestamps.get(order.status) or order.updated_at,
+            )
+        )
+    else:
+        status_label = order.status
+
+    courier_name: str | None = None
+    tracking_code: str | None = None
+    if order.consignment is not None:
+        raw_courier = order.consignment.courier.strip()
+        courier_name = (
+            "Steadfast" if raw_courier.lower() == "steadfast" else raw_courier.title()
+        )
+        tracking_code = order.consignment.tracking_code
+
+    return OrderTrackingResponse(
+        order_number=order.order_number,
+        status=order.status,
+        status_label=status_label,
+        masked_name=mask_customer_name(order.name),
+        cod_amount=order.total,
+        placed_at=order.created_at,
+        courier_name=courier_name,
+        tracking_code=tracking_code,
+        timeline=timeline,
+    )
 
 
 def _new_order_number() -> str:

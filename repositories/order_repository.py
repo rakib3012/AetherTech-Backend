@@ -276,6 +276,24 @@ async def get_order_id_by_number(db: AsyncSession, order_number: str) -> int | N
     return await db.scalar(select(Order.id).where(Order.order_number == order_number))
 
 
+async def get_order_by_number_for_tracking(
+    db: AsyncSession,
+    order_number: str,
+) -> Order | None:
+    """Fetch a non-deleted order by number with status history and consignment for tracking."""
+    return await db.scalar(
+        select(Order)
+        .options(
+            selectinload(Order.history),
+            selectinload(Order.consignment),
+        )
+        .where(
+            Order.order_number == order_number,
+            Order.deleted_at.is_(None),
+        )
+    )
+
+
 async def get_order_by_id(
     db: AsyncSession,
     order_id: int,

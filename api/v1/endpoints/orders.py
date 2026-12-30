@@ -7,13 +7,18 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api.deps import get_optional_current_customer
 from core.config import Settings, get_settings
-from core.constants import REGISTER_RATE_LIMIT_MAX_ATTEMPTS, REGISTER_RATE_LIMIT_WINDOW_SECONDS
+from core.constants import (
+    REGISTER_RATE_LIMIT_MAX_ATTEMPTS,
+    REGISTER_RATE_LIMIT_WINDOW_SECONDS,
+    TRACK_ORDER_RATE_LIMIT_MAX_ATTEMPTS,
+    TRACK_ORDER_RATE_LIMIT_WINDOW_SECONDS,
+)
 from core.database import get_db
 from core.security import rate_limiter
 from integrations.fraud_provider import FraudProvider, get_fraud_provider_dependency
-from schemas.order import OrderCreateRequest, OrderCreateResponse
+from schemas.order import OrderCreateRequest, OrderCreateResponse, OrderTrackingResponse
 from services.auth_service import CustomerSessionContext
-from services.order_service import create_public_order
+from services.order_service import create_public_order, track_public_order
 from utils.helpers import get_client_ip
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
@@ -47,4 +52,26 @@ async def create_order(
         ip=client_ip,
         user_agent=request.headers.get("user-agent"),
         fraud_provider=fraud_provider,
+    )
+
+
+@router.get("/track", response_model=OrderTrackingResponse)
+async def track_order(
+    request: Request,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    order_number: str = "",
+    phone: str = "",
+) -> OrderTrackingResponse:
+    """Track a COD order by order number and phone without login."""
+    client_ip = get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS)
+    rate_limiter.check(
+        f"order_track:{client_ip}",
+        limit=TRACK_ORDER_RATE_LIMIT_MAX_ATTEMPTS,
+        window_seconds=TRACK_ORDER_RATE_LIMIT_WINDOW_SECONDS,
+    )
+    return await track_public_order(
+        db,
+        order_number=order_number,
+        phone=phone,
     )

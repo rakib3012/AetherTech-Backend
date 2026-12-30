@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, Literal
 
@@ -105,3 +106,27 @@ class OrderCreateResponse(BaseModel):
     total: Decimal
     items: list[OrderCreateItemResponse]
     duplicate_warnings: list[DuplicateOrderWarning] = Field(default_factory=list)
+
+
+class OrderTrackingStep(BaseModel):
+    """Single customer-facing step in the public order tracking timeline."""
+
+    key: str
+    label: str
+    completed: bool
+    current: bool
+    timestamp: datetime | None = None
+
+
+class OrderTrackingResponse(BaseModel):
+    """Privacy-safe public order tracking summary without raw PII or internal notes."""
+
+    order_number: str
+    status: str
+    status_label: str
+    masked_name: str
+    cod_amount: Decimal
+    placed_at: datetime
+    courier_name: str | None = None
+    tracking_code: str | None = None
+    timeline: list[OrderTrackingStep]
