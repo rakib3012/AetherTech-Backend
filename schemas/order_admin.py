@@ -63,7 +63,11 @@ class AdminOrderListItem(BaseModel):
     item_count: int
     cancel_requested: bool = False
     risk_score: int | None = None
+    risk_band: str | None = None
+    risk_reasons: list[str] = Field(default_factory=list)
     external_ratio: Decimal | None = None
+    duplicate_of_id: int | None = None
+    duplicate_of_order_number: str | None = None
     created_at: datetime
 
 
@@ -158,6 +162,43 @@ class AdminOrderReturnResponse(BaseModel):
     updated_at: datetime
 
 
+class AdminOrderRiskReason(BaseModel):
+    """One human-readable reason entry from a stored risk assessment."""
+
+    code: str | None = None
+    label: str
+    points: int | None = None
+
+
+class AdminOrderRiskAssessmentResponse(BaseModel):
+    """Stored risk score, band, reasons, and external ratio for an order."""
+
+    score: int
+    band: str
+    reasons: list[AdminOrderRiskReason]
+    external_ratio: Decimal | None = None
+    created_at: datetime
+
+
+class AdminOrderDeliveryTrustResponse(BaseModel):
+    """Customer delivery history, cached external courier ratio, and trust signals."""
+
+    total_orders: int
+    delivered_count: int
+    returned_count: int
+    cancelled_count: int
+    fake_count: int
+    own_delivery_ratio: Decimal | None = None
+    external_ratio: Decimal | None = None
+    external_total_parcels: int | None = None
+    external_delivered_parcels: int | None = None
+    external_cancelled_parcels: int | None = None
+    external_provider_status: str | None = None
+    is_blacklisted: bool = False
+    is_whitelisted: bool = False
+    customer_segment: str | None = None
+
+
 class AdminOrderDetailResponse(BaseModel):
     """Full admin order detail with items, notes, timeline, RMA and allowed transitions."""
 
@@ -196,6 +237,8 @@ class AdminOrderDetailResponse(BaseModel):
     cancel_requested: bool = False
     cancel_request_note: str | None = None
     consignment: ConsignmentRead | None = None
+    risk_assessment: AdminOrderRiskAssessmentResponse | None = None
+    delivery_trust: AdminOrderDeliveryTrustResponse | None = None
 
 
 class AdminOrderStatusUpdateRequest(BaseModel):

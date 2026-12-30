@@ -11,19 +11,60 @@ from core.constants import ALL_ORDER_STATUSES, ROLE_OPERATOR
 from core.exceptions import PermissionDeniedError, ValidationDomainError
 from core.permissions import REPORT_VIEW
 from models.admin import AdminUser
+from models.order import Order
 from repositories import dashboard_repository
-from schemas.dashboard import DashboardCashSummary, DashboardRange, DashboardResponse
+from schemas.dashboard import (
+    DashboardActionOrderItem,
+    DashboardActionQueue,
+    DashboardCashSummary,
+    DashboardRange,
+    DashboardResponse,
+    DashboardRiskAlerts,
+)
+from services import risk_service
 from services.auth_service import get_admin_permissions
 
 DHAKA_TZ = timezone(timedelta(hours=6))
 
 _MONEY_ZERO = Decimal("0.00")
 _MONEY_QUANTUM = Decimal("0.01")
+_PENDING_OVER_12H_HOURS = 12
+_HIGH_VALUE_THRESHOLD = Decimal("10000.00")
+_ADMIN_APPROVAL_THRESHOLD = Decimal("30000.00")
+_ACTION_QUEUE_LIMIT = 10
 
 _NON_REVENUE_STATUSES: frozenset[str] = frozenset({"Cancelled", "Fake"})
 _COURIER_CASH_STATUSES: frozenset[str] = frozenset({"Sent to courier", "Shipped"})
 _REALIZED_STATUSES: frozenset[str] = frozenset({"Delivered"})
 _LOST_STATUSES: frozenset[str] = frozenset({"Returned", "Cancelled", "Fake"})
+
+
+def _as_utc(dt: datetime) -> datetime:
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC)
+
+
+def _to_action_order_item(
+    order: Order,
+    *,
+    now_utc: datetime,
+) -> DashboardActionOrderItem:
+    delta_seconds = max(0, int((now_utc - _as_utc(order.created_at)).total_seconds()))
+    assessment = order.risk_assessment
+    return DashboardActionOrderItem(
+        id=order.id,
+        order_number=order.order_number,
+        status=order.status,
+        name=order.name,
+        phone=order.phone,
+        total=order.total,
+        risk_score=assessment.score if assessment is not None else None,
+        risk_band=assessment.band if assessment is not None else None,
+        age_hours=delta_seconds // 3600,
+        requires_admin_approval=order.total >= _ADMIN_APPROVAL_THRESHOLD,
+        created_at=order.created_at,
+    )
 
 
 def _dhaka_day_start_utc(calendar_date: date) -> datetime:
@@ -187,6 +228,51 @@ async def get_admin_dashboard(
             lost=lost,
         )
 
+    cutoff_12h = effective_now - timedelta(hours=_PENDING_OVER_12H_HOURS)
+    (
+        pending_over_12h_count,
+        pending_over_12h_rows,
+    ) = await dashboard_repository.get_pending_over_cutoff(
+        db,
+        cutoff_utc=cutoff_12h,
+        limit=_ACTION_QUEUE_LIMIT,
+    )
+    (
+        high_value_pending_count,
+        high_value_pending_rows,
+    ) = await dashboard_repository.get_high_value_pending_orders(
+        db,
+        min_total=_HIGH_VALUE_THRESHOLD,
+        limit=_ACTION_QUEUE_LIMIT,
+    )
+    _, fake_threshold = await risk_service.load_risk_config(db)
+    (
+        high_risk_pending_count,
+        duplicate_pending_count,
+        fake_blacklist_suggestions_count,
+    ) = await dashboard_repository.get_risk_alert_counts(
+        db,
+        min_fake_count=fake_threshold,
+    )
+
+    action_queue = DashboardActionQueue(
+        pending_over_12h_count=pending_over_12h_count,
+        pending_over_12h_orders=[
+            _to_action_order_item(order, now_utc=effective_now)
+            for order in pending_over_12h_rows
+        ],
+        high_value_pending_count=high_value_pending_count,
+        high_value_pending_orders=[
+            _to_action_order_item(order, now_utc=effective_now)
+            for order in high_value_pending_rows
+        ],
+    )
+    risk_alerts = DashboardRiskAlerts(
+        high_risk_pending_count=high_risk_pending_count,
+        duplicate_pending_count=duplicate_pending_count,
+        fake_blacklist_suggestions_count=fake_blacklist_suggestions_count,
+    )
+
     return DashboardResponse(
         range=effective_range,
         start_date=resolved_start,
@@ -195,4 +281,6 @@ async def get_admin_dashboard(
         total_orders=total_orders,
         counts_by_status=counts_by_status,
         cash=cash,
+        action_queue=action_queue,
+        risk_alerts=risk_alerts,
     )

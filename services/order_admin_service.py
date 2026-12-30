@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import csv
 import io
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta, timezone
-from decimal import Decimal
-from typing import Literal, cast
+from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from typing import Any, Literal, cast
 
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -42,11 +43,13 @@ from models.order_history import OrderStatusHistory
 from models.order_item import OrderItem
 from models.order_note import OrderNote
 from models.order_return import OrderReturn
+from models.risk_assessment import RiskAssessment
 from repositories import (
     audit_repository,
     blacklist_repository,
     coupon_repository,
     courier_repository,
+    fraud_cache_repository,
     inventory_repository,
     order_repository,
     risk_repository,
@@ -57,6 +60,7 @@ from schemas.order_admin import (
     AdminOrderCallLogCreateRequest,
     AdminOrderCallLogResponse,
     AdminOrderCustomCreateRequest,
+    AdminOrderDeliveryTrustResponse,
     AdminOrderDetailResponse,
     AdminOrderEditRequest,
     AdminOrderItemResponse,
@@ -67,6 +71,8 @@ from schemas.order_admin import (
     AdminOrderReturnCreateRequest,
     AdminOrderReturnResponse,
     AdminOrderReturnUpdateRequest,
+    AdminOrderRiskAssessmentResponse,
+    AdminOrderRiskReason,
     AdminOrderStatus,
     AdminOrderStatusUpdateRequest,
     AdminOrderTimelineEventResponse,
@@ -240,6 +246,140 @@ def _csv_safe(value: object) -> str:
     return text
 
 
+def _extract_risk_reason_labels(raw_reasons: Any) -> list[str]:
+    """Extract readable reason strings from stored RiskAssessment.reasons JSONB."""
+    if not isinstance(raw_reasons, list):
+        return []
+    labels: list[str] = []
+    for item in raw_reasons:
+        if isinstance(item, dict):
+            raw_label = item.get("label") or item.get("reason") or item.get("code")
+            if isinstance(raw_label, str) and raw_label.strip():
+                labels.append(raw_label.strip())
+        elif isinstance(item, str) and item.strip():
+            labels.append(item.strip())
+    return labels
+
+
+def _parse_risk_reasons(raw_reasons: Any) -> list[AdminOrderRiskReason]:
+    """Parse stored RiskAssessment.reasons JSONB into typed AdminOrderRiskReason entries."""
+    if not isinstance(raw_reasons, list):
+        return []
+    parsed: list[AdminOrderRiskReason] = []
+    for item in raw_reasons:
+        if isinstance(item, dict):
+            raw_label = item.get("label") or item.get("reason") or item.get("code")
+            label = raw_label.strip() if isinstance(raw_label, str) else ""
+            if not label:
+                continue
+            raw_code = item.get("code")
+            code = str(raw_code).strip() if isinstance(raw_code, str) and raw_code.strip() else None
+            raw_pts = item.get("points")
+            points = (
+                int(raw_pts)
+                if isinstance(raw_pts, (int, float)) and not isinstance(raw_pts, bool)
+                else None
+            )
+            parsed.append(AdminOrderRiskReason(code=code, label=label, points=points))
+        elif isinstance(item, str) and item.strip():
+            parsed.append(AdminOrderRiskReason(code=None, label=item.strip(), points=None))
+    return parsed
+
+
+def _build_risk_assessment_dto(
+    assessment: RiskAssessment | None,
+) -> AdminOrderRiskAssessmentResponse | None:
+    if assessment is None:
+        return None
+    return AdminOrderRiskAssessmentResponse(
+        score=assessment.score,
+        band=assessment.band,
+        reasons=_parse_risk_reasons(assessment.reasons),
+        external_ratio=assessment.external_ratio,
+        created_at=assessment.created_at,
+    )
+
+
+async def _build_delivery_trust(
+    db: AsyncSession,
+    *,
+    order: Order,
+    assessment: RiskAssessment | None,
+) -> AdminOrderDeliveryTrustResponse:
+    """Build Delivery Trust summary from own order history, DB fraud cache, and blacklist."""
+    status_counts = await order_repository.get_phone_order_status_counts(db, order.phone)
+    total_orders = sum(status_counts.values())
+    delivered_count = status_counts.get("Delivered", 0)
+    returned_count = status_counts.get("Returned", 0)
+    cancelled_count = status_counts.get("Cancelled", 0)
+    fake_count = status_counts.get("Fake", 0)
+
+    own_delivery_ratio: Decimal | None = None
+    completed_for_ratio = delivered_count + returned_count
+    if completed_for_ratio > 0:
+        own_delivery_ratio = (
+            (Decimal(delivered_count) * Decimal("100")) / Decimal(completed_for_ratio)
+        ).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+    delivered_spend = await risk_repository.sum_delivered_total_by_phone(db, phone=order.phone)
+    blacklist_entry = await blacklist_repository.get_by_phone(db, order.phone)
+    is_blacklisted = blacklist_entry is not None and not blacklist_entry.is_whitelisted
+    is_whitelisted = blacklist_entry is not None and blacklist_entry.is_whitelisted
+
+    customer_segment: str = derive_trust_level(
+        delivered_count=delivered_count,
+        returned_or_fake_count=returned_count + fake_count,
+        delivered_spend=delivered_spend,
+        is_blacklisted=is_blacklisted,
+    )
+    if is_whitelisted and not is_blacklisted and customer_segment != TRUST_LEVEL_VIP:
+        customer_segment = TRUST_LEVEL_TRUSTED
+
+    phone_hash = fraud_cache_repository.hash_phone_for_cache(order.phone)
+    cached_fraud = await fraud_cache_repository.get_by_phone_hash(db, phone_hash)
+
+    external_ratio: Decimal | None = assessment.external_ratio if assessment is not None else None
+    external_total_parcels: int | None = None
+    external_delivered_parcels: int | None = None
+    external_cancelled_parcels: int | None = None
+    external_provider_status: str = "not_checked"
+
+    if cached_fraud is not None and isinstance(cached_fraud.result, dict):
+        payload = cached_fraud.result
+        external_total_parcels = int(payload.get("total_parcels", 0))
+        external_delivered_parcels = int(payload.get("delivered_parcels", 0))
+        external_cancelled_parcels = int(payload.get("cancelled_parcels", 0))
+        raw_ratio = payload.get("delivery_ratio")
+        if raw_ratio is not None:
+            with contextlib.suppress(InvalidOperation, ValueError):
+                external_ratio = Decimal(str(raw_ratio)).quantize(Decimal("0.01"))
+        external_provider_status = "cached"
+    elif assessment is not None:
+        raw_reasons = assessment.reasons if isinstance(assessment.reasons, list) else []
+        if any(
+            isinstance(r, dict) and r.get("code") == "fraud_provider_failed_open"
+            for r in raw_reasons
+        ):
+            external_provider_status = "unavailable"
+
+    return AdminOrderDeliveryTrustResponse(
+        total_orders=total_orders,
+        delivered_count=delivered_count,
+        returned_count=returned_count,
+        cancelled_count=cancelled_count,
+        fake_count=fake_count,
+        own_delivery_ratio=own_delivery_ratio,
+        external_ratio=external_ratio,
+        external_total_parcels=external_total_parcels,
+        external_delivered_parcels=external_delivered_parcels,
+        external_cancelled_parcels=external_cancelled_parcels,
+        external_provider_status=external_provider_status,
+        is_blacklisted=is_blacklisted,
+        is_whitelisted=is_whitelisted,
+        customer_segment=customer_segment,
+    )
+
+
 async def _build_detail(
     db: AsyncSession,
     *,
@@ -290,6 +430,14 @@ async def _build_detail(
         courier_service.serialize_consignment(consignment_row)
         if consignment_row is not None
         else None
+    )
+
+    stored_assessment = await risk_repository.get_by_order_id(db, order.id)
+    risk_assessment_dto = _build_risk_assessment_dto(stored_assessment)
+    delivery_trust_dto = await _build_delivery_trust(
+        db,
+        order=order,
+        assessment=stored_assessment,
     )
 
     trust_level = await _get_order_trust_level(db, order)
@@ -455,6 +603,8 @@ async def _build_detail(
         cancel_requested=cancel_request_note is not None,
         cancel_request_note=cancel_request_note,
         consignment=consignment_dto,
+        risk_assessment=risk_assessment_dto,
+        delivery_trust=delivery_trust_dto,
     )
 
 
@@ -494,6 +644,15 @@ async def list_admin_orders(
         [order.id for order, _ in rows],
         note_prefix=CANCEL_REQUEST_NOTE_PREFIX,
     )
+    duplicate_parent_ids = [
+        order.duplicate_of_id
+        for order, _ in rows
+        if order.duplicate_of_id is not None
+    ]
+    duplicate_order_numbers = await order_repository.get_order_numbers_by_ids(
+        db,
+        duplicate_parent_ids,
+    )
     return AdminOrderListResponse(
         items=[
             AdminOrderListItem(
@@ -509,8 +668,20 @@ async def list_admin_orders(
                 item_count=item_count,
                 cancel_requested=order.id in cancel_requested_ids,
                 risk_score=order.risk_assessment.score if order.risk_assessment else None,
+                risk_band=order.risk_assessment.band if order.risk_assessment else None,
+                risk_reasons=(
+                    _extract_risk_reason_labels(order.risk_assessment.reasons)
+                    if order.risk_assessment
+                    else []
+                ),
                 external_ratio=(
                     order.risk_assessment.external_ratio if order.risk_assessment else None
+                ),
+                duplicate_of_id=order.duplicate_of_id,
+                duplicate_of_order_number=(
+                    duplicate_order_numbers.get(order.duplicate_of_id)
+                    if order.duplicate_of_id is not None
+                    else None
                 ),
                 created_at=order.created_at,
             )

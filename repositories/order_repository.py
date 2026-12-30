@@ -550,3 +550,34 @@ async def get_cancel_requested_order_ids(
         .distinct()
     )
     return {int(order_id) for order_id in scalars.all()}
+
+
+async def get_order_numbers_by_ids(
+    db: AsyncSession,
+    order_ids: Sequence[int],
+) -> dict[int, str]:
+    """Batch-fetch {order_id: order_number} for the given order IDs (including soft-deleted)."""
+    unique_ids = sorted(set(order_ids))
+    if not unique_ids:
+        return {}
+    rows = (
+        await db.execute(
+            select(Order.id, Order.order_number).where(Order.id.in_(unique_ids))
+        )
+    ).all()
+    return {int(row[0]): str(row[1]) for row in rows}
+
+
+async def get_phone_order_status_counts(
+    db: AsyncSession,
+    phone: str,
+) -> dict[str, int]:
+    """Return {status: count} across all non-deleted orders for a normalized phone."""
+    rows = (
+        await db.execute(
+            select(Order.status, func.count(Order.id))
+            .where(Order.phone == phone, Order.deleted_at.is_(None))
+            .group_by(Order.status)
+        )
+    ).all()
+    return {str(row[0]): int(row[1] or 0) for row in rows}
