@@ -199,6 +199,16 @@ class AdminOrderDeliveryTrustResponse(BaseModel):
     customer_segment: str | None = None
 
 
+class AdminOrderLinkedDuplicateResponse(BaseModel):
+    """Summary of a duplicate order linked to this original order."""
+
+    id: int
+    order_number: str
+    status: AdminOrderStatus
+    total: Decimal
+    created_at: datetime
+
+
 class AdminOrderDetailResponse(BaseModel):
     """Full admin order detail with items, notes, timeline, RMA and allowed transitions."""
 
@@ -224,6 +234,7 @@ class AdminOrderDetailResponse(BaseModel):
     user_agent: str | None
     duplicate_of_id: int | None
     duplicate_of_order_number: str | None
+    linked_duplicates: list[AdminOrderLinkedDuplicateResponse] = Field(default_factory=list)
     created_at: datetime
     updated_at: datetime
     items: list[AdminOrderItemResponse]
@@ -245,6 +256,33 @@ class AdminOrderStatusUpdateRequest(BaseModel):
     """Target status and optional transition note."""
 
     status: AdminOrderStatus
+    note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)
+
+
+class AdminOrderDuplicateMergeRequest(BaseModel):
+    """Merge a duplicate order into an original order and cancel the duplicate."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    target_order_id: int | None = Field(default=None, ge=1)
+    note: str | None = Field(default=None, max_length=1000)
+
+    @field_validator("note")
+    @classmethod
+    def clean_note(cls, value: str | None) -> str | None:
+        return _clean_optional_note(value)
+
+
+class AdminOrderDuplicateCancelRequest(BaseModel):
+    """Cancel a duplicate order through the state machine and stock rules."""
+
+    model_config = ConfigDict(extra="forbid")
+
     note: str | None = Field(default=None, max_length=1000)
 
     @field_validator("note")

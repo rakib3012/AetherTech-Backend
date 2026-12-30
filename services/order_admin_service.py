@@ -62,8 +62,11 @@ from schemas.order_admin import (
     AdminOrderCustomCreateRequest,
     AdminOrderDeliveryTrustResponse,
     AdminOrderDetailResponse,
+    AdminOrderDuplicateCancelRequest,
+    AdminOrderDuplicateMergeRequest,
     AdminOrderEditRequest,
     AdminOrderItemResponse,
+    AdminOrderLinkedDuplicateResponse,
     AdminOrderListItem,
     AdminOrderListResponse,
     AdminOrderNoteCreateRequest,
@@ -116,6 +119,9 @@ _TRANSITION_TARGETS: dict[str, tuple[str, ...]] = {
 _TRANSITIONS: dict[str, frozenset[str]] = {
     key: frozenset(targets) for key, targets in _TRANSITION_TARGETS.items()
 }
+_DUPLICATE_CANCELLABLE_STATUSES: frozenset[str] = frozenset(
+    {"Pending", "Hold", "Confirmed"}
+)
 _TARGET_PERMISSIONS: dict[str, str] = {
     "Confirmed": ORDER_UPDATE_STATUS,
     "Hold": ORDER_UPDATE_STATUS,
@@ -405,6 +411,10 @@ async def _build_detail(
             include_deleted=True,
         )
         duplicate_order_number = duplicate.order_number if duplicate is not None else None
+    linked_duplicate_rows = await order_repository.list_linked_duplicates_for_order(
+        db,
+        order.id,
+    )
 
     cancel_request_note: str | None = None
     for entry, _ in reversed(history_rows):
@@ -541,6 +551,16 @@ async def _build_detail(
         user_agent=order.user_agent,
         duplicate_of_id=order.duplicate_of_id,
         duplicate_of_order_number=duplicate_order_number,
+        linked_duplicates=[
+            AdminOrderLinkedDuplicateResponse(
+                id=dup.id,
+                order_number=dup.order_number,
+                status=cast(AdminOrderStatus, dup.status),
+                total=dup.total,
+                created_at=dup.created_at,
+            )
+            for dup in linked_duplicate_rows
+        ],
         created_at=order.created_at,
         updated_at=order.updated_at,
         items=[
@@ -693,6 +713,41 @@ async def list_admin_orders(
     )
 
 
+async def _apply_order_cancellation(
+    db: AsyncSession,
+    *,
+    order: Order,
+    actor_id: int,
+    note: str | None,
+    now: datetime,
+) -> str:
+    """Cancel a validated order, release/restore stock once, and record status history.
+
+    Does not commit or roll back; caller owns the transaction.
+    """
+    before_status = order.status
+    await restore_stock_for_order(
+        db,
+        order_id=order.id,
+        reason="order_cancel_restore",
+        admin_id=actor_id,
+        note=note,
+    )
+    order.status = "Cancelled"
+    order.updated_at = now
+    await order_repository.create_status_history(
+        db,
+        OrderStatusHistory(
+            order_id=order.id,
+            from_status=before_status,
+            to_status="Cancelled",
+            admin_id=actor_id,
+            note=note,
+        ),
+    )
+    return before_status
+
+
 async def update_order_status(
     db: AsyncSession,
     *,
@@ -734,29 +789,36 @@ async def update_order_status(
                 if order.total >= _MEDIUM_VALUE_THRESHOLD:
                     action = "order.high_value_confirm"
 
-        if target in ("Cancelled", "Fake"):
-            reason = "order_cancel_restore" if target == "Cancelled" else "order_fake_restore"
-            await restore_stock_for_order(
-                db,
-                order_id=order.id,
-                reason=reason,
-                admin_id=actor.id,
-                note=note,
-            )
-
         now = utc_now()
-        order.status = final_status
-        order.updated_at = now
-        await order_repository.create_status_history(
-            db,
-            OrderStatusHistory(
-                order_id=order.id,
-                from_status=before_status,
-                to_status=final_status,
-                admin_id=actor.id,
+        if target == "Cancelled":
+            await _apply_order_cancellation(
+                db,
+                order=order,
+                actor_id=actor.id,
                 note=note,
-            ),
-        )
+                now=now,
+            )
+        else:
+            if target == "Fake":
+                await restore_stock_for_order(
+                    db,
+                    order_id=order.id,
+                    reason="order_fake_restore",
+                    admin_id=actor.id,
+                    note=note,
+                )
+            order.status = final_status
+            order.updated_at = now
+            await order_repository.create_status_history(
+                db,
+                OrderStatusHistory(
+                    order_id=order.id,
+                    from_status=before_status,
+                    to_status=final_status,
+                    admin_id=actor.id,
+                    note=note,
+                ),
+            )
         audit_after: dict[str, object] = {
             "status": final_status,
             "requested_status": target,
@@ -796,6 +858,179 @@ async def update_order_status(
                 "order remains Confirmed for manual retry",
                 extra={"order_id": order_id},
             )
+
+    return await get_admin_order_detail(db, order_id=order_id, actor=actor)
+
+
+async def merge_duplicate_order(
+    db: AsyncSession,
+    *,
+    order_id: int,
+    payload: AdminOrderDuplicateMergeRequest,
+    actor: AdminUser,
+    ip: str,
+) -> AdminOrderDetailResponse:
+    """Link a duplicate order to its original, add timeline notes on both, and cancel it."""
+    perms = await _permissions(db, actor)
+    _require_permission(perms, ORDER_UPDATE_STATUS)
+    _require_permission(perms, ORDER_CANCEL)
+
+    try:
+        order = await order_repository.get_order_by_id(db, order_id, for_update=True)
+        if order is None:
+            raise NotFoundError("Order not found.")
+
+        target_id = (
+            payload.target_order_id
+            if payload.target_order_id is not None
+            else order.duplicate_of_id
+        )
+        if target_id is None:
+            raise ValidationDomainError(
+                "A target original order is required to merge.",
+                field_errors={"target_order_id": "Specify the original order to merge into."},
+            )
+        if target_id == order.id:
+            raise ValidationDomainError(
+                "An order cannot be merged into itself.",
+                field_errors={"target_order_id": "Target order must be different from this order."},
+            )
+
+        target_order = await order_repository.get_order_by_id(db, target_id)
+        if target_order is None:
+            raise NotFoundError("Target original order not found.")
+
+        if (
+            "Cancelled" not in _TRANSITIONS.get(order.status, frozenset())
+            or order.status not in _DUPLICATE_CANCELLABLE_STATUSES
+        ):
+            raise ConflictError(
+                f"Cannot merge and cancel order in status '{order.status}'.",
+                code="invalid_order_status",
+            )
+
+        before_duplicate_of_id = order.duplicate_of_id
+        order.duplicate_of_id = target_order.id
+
+        now = utc_now()
+        staff_suffix = f" — {payload.note}" if payload.note else ""
+        history_note = f"Merged as duplicate into #{target_order.order_number}{staff_suffix}"
+        before_status = await _apply_order_cancellation(
+            db,
+            order=order,
+            actor_id=actor.id,
+            note=history_note,
+            now=now,
+        )
+
+        await order_repository.create_order_note(
+            db,
+            OrderNote(
+                order_id=order.id,
+                admin_id=actor.id,
+                note=f"Merged into original order #{target_order.order_number}{staff_suffix}",
+            ),
+        )
+        await order_repository.create_order_note(
+            db,
+            OrderNote(
+                order_id=target_order.id,
+                admin_id=actor.id,
+                note=f"Merged duplicate order #{order.order_number} into this order{staff_suffix}",
+            ),
+        )
+
+        await audit_repository.create_audit_log(
+            db,
+            actor_type="admin",
+            actor_id=actor.id,
+            action="order.duplicate_merged",
+            entity=f"order:{order.id}",
+            before={
+                "status": before_status,
+                "duplicate_of_id": before_duplicate_of_id,
+            },
+            after={
+                "status": "Cancelled",
+                "duplicate_of_id": target_order.id,
+                "target_order_number": target_order.order_number,
+                "note": payload.note,
+            },
+            ip=ip,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
+
+    return await get_admin_order_detail(db, order_id=order_id, actor=actor)
+
+
+async def cancel_duplicate_order(
+    db: AsyncSession,
+    *,
+    order_id: int,
+    payload: AdminOrderDuplicateCancelRequest,
+    actor: AdminUser,
+    ip: str,
+) -> AdminOrderDetailResponse:
+    """Cancel a flagged duplicate order through the state machine and stock rules."""
+    perms = await _permissions(db, actor)
+    _require_permission(perms, ORDER_UPDATE_STATUS)
+    _require_permission(perms, ORDER_CANCEL)
+
+    try:
+        order = await order_repository.get_order_by_id(db, order_id, for_update=True)
+        if order is None:
+            raise NotFoundError("Order not found.")
+
+        if order.duplicate_of_id is None:
+            raise ValidationDomainError(
+                "This order is not flagged as a duplicate.",
+                field_errors={"order_id": "Order is not marked as a duplicate."},
+            )
+
+        if (
+            "Cancelled" not in _TRANSITIONS.get(order.status, frozenset())
+            or order.status not in _DUPLICATE_CANCELLABLE_STATUSES
+        ):
+            raise ConflictError(
+                f"Cannot cancel duplicate order in status '{order.status}'.",
+                code="invalid_order_status",
+            )
+
+        now = utc_now()
+        staff_suffix = f" — {payload.note}" if payload.note else ""
+        history_note = f"Cancelled as duplicate{staff_suffix}"
+        before_status = await _apply_order_cancellation(
+            db,
+            order=order,
+            actor_id=actor.id,
+            note=history_note,
+            now=now,
+        )
+
+        await audit_repository.create_audit_log(
+            db,
+            actor_type="admin",
+            actor_id=actor.id,
+            action="order.duplicate_cancelled",
+            entity=f"order:{order.id}",
+            before={
+                "status": before_status,
+                "duplicate_of_id": order.duplicate_of_id,
+            },
+            after={
+                "status": "Cancelled",
+                "duplicate_of_id": order.duplicate_of_id,
+                "note": payload.note,
+            },
+            ip=ip,
+        )
+        await db.commit()
+    except Exception:
+        await db.rollback()
+        raise
 
     return await get_admin_order_detail(db, order_id=order_id, actor=actor)
 

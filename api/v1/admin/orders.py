@@ -25,6 +25,8 @@ from schemas.order_admin import (
     AdminOrderCallLogResponse,
     AdminOrderCustomCreateRequest,
     AdminOrderDetailResponse,
+    AdminOrderDuplicateCancelRequest,
+    AdminOrderDuplicateMergeRequest,
     AdminOrderEditRequest,
     AdminOrderListResponse,
     AdminOrderNoteCreateRequest,
@@ -189,6 +191,52 @@ async def update_order_status(
         actor=principal.admin,
         ip=get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS),
         courier_adapter=courier_adapter,
+    )
+
+
+@router.post("/{order_id}/duplicate/merge", response_model=AdminOrderDetailResponse)
+async def merge_duplicate_order(
+    order_id: int,
+    payload: AdminOrderDuplicateMergeRequest,
+    request: Request,
+    principal: Annotated[
+        AdminSessionContext,
+        Depends(require_permission(ORDER_UPDATE_STATUS)),
+    ],
+    _csrf: Annotated[None, Depends(require_admin_csrf)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AdminOrderDetailResponse:
+    """Link a duplicate order to its original, note both timelines, and cancel it."""
+    return await order_admin_service.merge_duplicate_order(
+        db,
+        order_id=order_id,
+        payload=payload,
+        actor=principal.admin,
+        ip=get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS),
+    )
+
+
+@router.post("/{order_id}/duplicate/cancel", response_model=AdminOrderDetailResponse)
+async def cancel_duplicate_order(
+    order_id: int,
+    payload: AdminOrderDuplicateCancelRequest,
+    request: Request,
+    principal: Annotated[
+        AdminSessionContext,
+        Depends(require_permission(ORDER_UPDATE_STATUS)),
+    ],
+    _csrf: Annotated[None, Depends(require_admin_csrf)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> AdminOrderDetailResponse:
+    """Cancel a flagged duplicate order through the state machine and stock rules."""
+    return await order_admin_service.cancel_duplicate_order(
+        db,
+        order_id=order_id,
+        payload=payload,
+        actor=principal.admin,
+        ip=get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS),
     )
 
 

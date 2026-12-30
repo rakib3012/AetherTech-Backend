@@ -568,6 +568,22 @@ async def get_order_numbers_by_ids(
     return {int(row[0]): str(row[1]) for row in rows}
 
 
+async def list_linked_duplicates_for_order(
+    db: AsyncSession,
+    order_id: int,
+) -> list[Order]:
+    """Return non-deleted duplicate orders linked to the given original order."""
+    scalars = await db.scalars(
+        select(Order)
+        .where(
+            Order.duplicate_of_id == order_id,
+            Order.deleted_at.is_(None),
+        )
+        .order_by(Order.created_at.desc(), Order.id.desc())
+    )
+    return list(scalars.all())
+
+
 async def get_phone_order_status_counts(
     db: AsyncSession,
     phone: str,
