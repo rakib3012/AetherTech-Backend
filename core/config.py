@@ -77,6 +77,10 @@ class Settings(BaseSettings):
     FRAUD_TIMEOUT_SECONDS: float = 5.0
     FRAUD_CACHE_TTL_SECONDS: int = 86400
 
+    META_CAPI_ACCESS_TOKEN: str = ""
+    META_CAPI_API_VERSION: str = "v21.0"
+    META_CAPI_TIMEOUT_SECONDS: float = 5.0
+
     @property
     def async_database_url(self) -> str:
         """Return an asyncpg-compatible database URL (or sqlite+aiosqlite for tests)."""

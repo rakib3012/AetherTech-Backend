@@ -5,8 +5,9 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import secrets
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Literal, cast
 
@@ -21,6 +22,7 @@ from core.constants import (
 )
 from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from integrations.fraud_provider import FraudProvider
+from integrations.meta_capi import MetaCapiInterface, MetaPurchaseEventInput
 from models.coupon import Coupon
 from models.order import Order
 from models.order_history import OrderStatusHistory
@@ -54,8 +56,12 @@ from services.risk_service import (
     fetch_fraud_check_with_db_cache,
     persist_fraud_cache_result,
 )
+from services.settings_service import get_meta_capi_settings
 from services.storefront_service import validate_cart
+from utils.helpers import log_json_event
 from utils.phone import normalize_bd_phone
+
+logger = logging.getLogger("aethertech.orders")
 
 _ACTIVE_ORDER_STATUSES = (
     "Pending",
@@ -271,6 +277,8 @@ async def create_public_order(
     ip: str | None = None,
     user_agent: str | None = None,
     fraud_provider: FraudProvider | None = None,
+    meta_capi_adapter: MetaCapiInterface | None = None,
+    event_source_url: str | None = None,
 ) -> OrderCreateResponse:
     """Create a guest COD order atomically and retain its first response for replay."""
     normalized_phone = normalize_bd_phone(payload.phone)
@@ -449,6 +457,8 @@ async def create_public_order(
             payment_method="cod",
             ip=ip,
             user_agent=user_agent,
+            fbp=payload.fbp,
+            fbc=payload.fbc,
             duplicate_of_id=latest_duplicate.id if latest_duplicate is not None else None,
         )
         await order_repository.create_order(db, order)
@@ -561,6 +571,7 @@ async def create_public_order(
                         note=confirm_result.note or "Insufficient stock for auto-confirm.",
                     ),
                 )
+        resolved_meta_event_id = payload.meta_event_id or f"order-{order.order_number}"
         response = OrderCreateResponse(
             order_number=order.order_number,
             status=cast(Literal["Pending", "Confirmed", "Hold"], order.status),
@@ -583,6 +594,7 @@ async def create_public_order(
                 for item in cart.items
             ],
             duplicate_warnings=duplicate_warnings,
+            meta_event_id=resolved_meta_event_id,
         )
         record = await order_repository.get_idempotency_key(db, idempotency_key)
         if record is None:
@@ -595,7 +607,6 @@ async def create_public_order(
         )
         await db.flush()
         await db.commit()
-        return response
     except IntegrityError as exc:
         await db.rollback()
         replay = await _load_idempotent_response(db, key=idempotency_key)
@@ -605,3 +616,51 @@ async def create_public_order(
     except Exception:
         await db.rollback()
         raise
+
+    # Fail-open post-commit Meta CAPI Purchase dispatch (never blocks or rolls back checkout).
+    if (
+        meta_capi_adapter is not None
+        and not is_blacklisted
+        and order.status != _ORDER_STATUS_FAKE
+    ):
+        try:
+            meta_pixel_id, meta_capi_enabled, meta_test_event_code = (
+                await get_meta_capi_settings(db)
+            )
+            if meta_capi_enabled and meta_pixel_id:
+                event_time = int(
+                    (
+                        order.created_at
+                        if order.created_at is not None
+                        else datetime.now(UTC)
+                    ).timestamp()
+                )
+                await meta_capi_adapter.send_purchase_event(
+                    MetaPurchaseEventInput(
+                        pixel_id=meta_pixel_id,
+                        event_id=resolved_meta_event_id,
+                        event_time=event_time,
+                        phone=normalized_phone,
+                        city=order.district,
+                        order_number=order.order_number,
+                        value=order.total,
+                        currency="BDT",
+                        content_ids=tuple(item.sku for item in response.items),
+                        num_items=sum(item.quantity for item in response.items),
+                        fbp=order.fbp,
+                        fbc=order.fbc,
+                        client_ip_address=order.ip,
+                        client_user_agent=order.user_agent,
+                        event_source_url=event_source_url,
+                        test_event_code=meta_test_event_code or None,
+                    )
+                )
+        except Exception as exc:
+            log_json_event(
+                logger,
+                "meta_capi.purchase_failed",
+                order_number=order.order_number,
+                error_type=type(exc).__name__,
+            )
+
+    return response

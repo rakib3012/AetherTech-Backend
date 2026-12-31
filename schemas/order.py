@@ -35,6 +35,9 @@ class OrderCreateRequest(BaseModel):
     payment_method: Literal["cod"] = "cod"
     duplicate_override: bool = False
     coupon_code: str | None = Field(default=None, max_length=60)
+    fbp: str | None = Field(default=None, max_length=255)
+    fbc: str | None = Field(default=None, max_length=255)
+    meta_event_id: str | None = Field(default=None, max_length=120)
     subtotal: Any = Field(default=None, exclude=True)
     discount: Any = Field(default=None, exclude=True)
     delivery_charge: Any = Field(default=None, exclude=True)
@@ -72,6 +75,14 @@ class OrderCreateRequest(BaseModel):
         cleaned = value.strip().upper()
         return cleaned or None
 
+    @field_validator("fbp", "fbc", "meta_event_id")
+    @classmethod
+    def clean_optional_tracking(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
+
 
 class OrderCreateItemResponse(BaseModel):
     """A public-safe line item using the authoritative checkout-time price."""
@@ -106,6 +117,7 @@ class OrderCreateResponse(BaseModel):
     total: Decimal
     items: list[OrderCreateItemResponse]
     duplicate_warnings: list[DuplicateOrderWarning] = Field(default_factory=list)
+    meta_event_id: str | None = None
 
 
 class OrderTrackingStep(BaseModel):

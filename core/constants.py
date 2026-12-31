@@ -68,6 +68,9 @@ SETTING_CONTACT_WHATSAPP = "contact_whatsapp"
 SETTING_CONTACT_EMAIL = "contact_email"
 SETTING_WHATSAPP_ORDER_TEMPLATE = "whatsapp_order_template"
 SETTING_WHATSAPP_SUPPORT_TEMPLATE = "whatsapp_support_template"
+SETTING_META_PIXEL_ID = "meta_pixel_id"
+SETTING_META_CAPI_ENABLED = "meta_capi_enabled"
+SETTING_META_TEST_EVENT_CODE = "meta_test_event_code"
 
 DEFAULT_ANNOUNCEMENT_BAR_ENABLED = False
 DEFAULT_ANNOUNCEMENT_BAR_TEXT = ""
@@ -76,6 +79,9 @@ DEFAULT_CONTACT_WHATSAPP = ""
 DEFAULT_CONTACT_EMAIL = ""
 DEFAULT_WHATSAPP_ORDER_TEMPLATE = "Hello, I would like to order {product_name} ({price})."
 DEFAULT_WHATSAPP_SUPPORT_TEMPLATE = "Hello AetherTech, I need help with my order."
+DEFAULT_META_PIXEL_ID = ""
+DEFAULT_META_CAPI_ENABLED = False
+DEFAULT_META_TEST_EVENT_CODE = ""
 
 ALL_ORDER_STATUSES: tuple[str, ...] = (
     "Pending",

@@ -8,6 +8,7 @@ from decimal import Decimal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+_META_PIXEL_ID_RE = re.compile(r"^\d{5,30}$")
 
 
 class PublicSettingsResponse(BaseModel):
@@ -24,6 +25,7 @@ class PublicSettingsResponse(BaseModel):
     delivery_rate_outside_dhaka: Decimal | None
     free_delivery_threshold: Decimal
     incomplete_order_throttle_seconds: int = 10
+    meta_pixel_id: str = ""
 
 
 class AdminSettingsResponse(PublicSettingsResponse):
@@ -34,6 +36,9 @@ class AdminSettingsResponse(PublicSettingsResponse):
     duplicate_order_window_hours: int
     auto_confirm_low_risk: bool = False
     incomplete_order_retention_days: int = 30
+    meta_capi_enabled: bool = False
+    meta_test_event_code: str = ""
+    meta_capi_token_configured: bool = False
 
 
 class AdminSettingsUpdateRequest(BaseModel):
@@ -72,6 +77,9 @@ class AdminSettingsUpdateRequest(BaseModel):
     auto_confirm_low_risk: bool | None = None
     incomplete_order_throttle_seconds: int | None = Field(default=None, ge=3, le=120)
     incomplete_order_retention_days: int | None = Field(default=None, ge=1, le=365)
+    meta_pixel_id: str | None = Field(default=None, max_length=30)
+    meta_capi_enabled: bool | None = None
+    meta_test_event_code: str | None = Field(default=None, max_length=64)
 
     @field_validator(
         "announcement_bar_text",
@@ -79,12 +87,23 @@ class AdminSettingsUpdateRequest(BaseModel):
         "contact_whatsapp",
         "whatsapp_order_template",
         "whatsapp_support_template",
+        "meta_test_event_code",
     )
     @classmethod
     def _strip_text(cls, value: str | None) -> str | None:
         if value is None:
             return None
         return value.strip()
+
+    @field_validator("meta_pixel_id")
+    @classmethod
+    def _validate_meta_pixel_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if cleaned and not _META_PIXEL_ID_RE.match(cleaned):
+            raise ValueError("Meta Pixel ID must be 5 to 30 digits or left blank.")
+        return cleaned
 
     @field_validator("contact_email")
     @classmethod

@@ -89,6 +89,8 @@ class Order(TimestampMixin, Base):
     payment_method: Mapped[str] = mapped_column(String(10), default="cod", nullable=False)
     ip: Mapped[str | None] = mapped_column(String(64), nullable=True)
     user_agent: Mapped[str | None] = mapped_column(Text, nullable=True)
+    fbp: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    fbc: Mapped[str | None] = mapped_column(String(255), nullable=True)
     duplicate_of_id: Mapped[int | None] = mapped_column(
         ForeignKey("orders.id", ondelete="SET NULL"),
         index=True,

@@ -9,6 +9,7 @@ from decimal import Decimal, InvalidOperation
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.config import get_settings
 from core.constants import (
     DEFAULT_ANNOUNCEMENT_BAR_ENABLED,
     DEFAULT_ANNOUNCEMENT_BAR_TEXT,
@@ -20,6 +21,9 @@ from core.constants import (
     DEFAULT_FREE_DELIVERY_THRESHOLD,
     DEFAULT_INCOMPLETE_ORDER_RETENTION_DAYS,
     DEFAULT_INCOMPLETE_ORDER_THROTTLE_SECONDS,
+    DEFAULT_META_CAPI_ENABLED,
+    DEFAULT_META_PIXEL_ID,
+    DEFAULT_META_TEST_EVENT_CODE,
     DEFAULT_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     DEFAULT_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
     DEFAULT_WHATSAPP_ORDER_TEMPLATE,
@@ -36,6 +40,9 @@ from core.constants import (
     SETTING_FREE_DELIVERY_THRESHOLD,
     SETTING_INCOMPLETE_ORDER_RETENTION_DAYS,
     SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS,
+    SETTING_META_CAPI_ENABLED,
+    SETTING_META_PIXEL_ID,
+    SETTING_META_TEST_EVENT_CODE,
     SETTING_SOFT_LOCK_LOW_STOCK_THRESHOLD,
     SETTING_SOFT_LOCK_RESERVE_WINDOW_MINUTES,
     SETTING_WHATSAPP_ORDER_TEMPLATE,
@@ -75,6 +82,9 @@ _ALL_SETTING_KEYS: tuple[str, ...] = (
     SETTING_AUTO_CONFIRM_LOW_RISK,
     SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS,
     SETTING_INCOMPLETE_ORDER_RETENTION_DAYS,
+    SETTING_META_PIXEL_ID,
+    SETTING_META_CAPI_ENABLED,
+    SETTING_META_TEST_EVENT_CODE,
 )
 
 _FIELD_TO_SETTING_KEY: dict[str, str] = {
@@ -94,6 +104,9 @@ _FIELD_TO_SETTING_KEY: dict[str, str] = {
     "auto_confirm_low_risk": SETTING_AUTO_CONFIRM_LOW_RISK,
     "incomplete_order_throttle_seconds": SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS,
     "incomplete_order_retention_days": SETTING_INCOMPLETE_ORDER_RETENTION_DAYS,
+    "meta_pixel_id": SETTING_META_PIXEL_ID,
+    "meta_capi_enabled": SETTING_META_CAPI_ENABLED,
+    "meta_test_event_code": SETTING_META_TEST_EVENT_CODE,
 }
 
 _DECIMAL_FIELDS: frozenset[str] = frozenset(
@@ -231,21 +244,47 @@ async def _fetch_all_settings_from_db(db: AsyncSession) -> AdminSettingsResponse
             values.get(SETTING_INCOMPLETE_ORDER_RETENTION_DAYS),
             DEFAULT_INCOMPLETE_ORDER_RETENTION_DAYS,
         ),
+        meta_pixel_id=_parse_str(
+            values.get(SETTING_META_PIXEL_ID),
+            DEFAULT_META_PIXEL_ID,
+        ),
+        meta_capi_enabled=_parse_bool(
+            values.get(SETTING_META_CAPI_ENABLED),
+            DEFAULT_META_CAPI_ENABLED,
+        ),
+        meta_test_event_code=_parse_str(
+            values.get(SETTING_META_TEST_EVENT_CODE),
+            DEFAULT_META_TEST_EVENT_CODE,
+        ),
+        meta_capi_token_configured=bool(get_settings().META_CAPI_ACCESS_TOKEN.strip()),
     )
 
 
 async def _load_cached_settings(db: AsyncSession) -> AdminSettingsResponse:
     global _cached_settings, _cache_expires_at
     now = time.monotonic()
+    token_configured = bool(get_settings().META_CAPI_ACCESS_TOKEN.strip())
     with _cache_lock:
         if _cached_settings is not None and now < _cache_expires_at:
-            return _cached_settings.model_copy()
+            return _cached_settings.model_copy(
+                update={"meta_capi_token_configured": token_configured}
+            )
 
     fresh = await _fetch_all_settings_from_db(db)
     with _cache_lock:
         _cached_settings = fresh.model_copy()
         _cache_expires_at = time.monotonic() + _CACHE_TTL_SECONDS
-    return fresh
+    return fresh.model_copy(update={"meta_capi_token_configured": token_configured})
+
+
+async def get_meta_capi_settings(db: AsyncSession) -> tuple[str, bool, str]:
+    """Return (meta_pixel_id, meta_capi_enabled, meta_test_event_code) from cached settings."""
+    full = await _load_cached_settings(db)
+    return (
+        full.meta_pixel_id.strip(),
+        full.meta_capi_enabled,
+        full.meta_test_event_code.strip(),
+    )
 
 
 async def get_public_settings(db: AsyncSession) -> PublicSettingsResponse:
@@ -263,6 +302,7 @@ async def get_public_settings(db: AsyncSession) -> PublicSettingsResponse:
         delivery_rate_outside_dhaka=full.delivery_rate_outside_dhaka,
         free_delivery_threshold=full.free_delivery_threshold,
         incomplete_order_throttle_seconds=full.incomplete_order_throttle_seconds,
+        meta_pixel_id=full.meta_pixel_id,
     )
 
 
