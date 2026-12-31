@@ -320,3 +320,167 @@ async def test_cart_validation_fails_for_unavailable_stock_or_unconfigured_rate(
     )
     assert unconfigured.status_code == 503
     assert unconfigured.json()["code"] == "configuration_unavailable"
+
+
+async def test_cart_validation_returns_primary_image_and_available_variants(
+    client: AsyncClient,
+    db_session: AsyncSession,
+) -> None:
+    category = Category(name="Audio", slug="audio-variants", is_active=True)
+    db_session.add(category)
+    await db_session.flush()
+
+    black_variant = ProductVariant(
+        sku="EAR-BLK",
+        options={"color": "Black"},
+        price=Decimal("2500.00"),
+        stock=5,
+        track_stock=True,
+        low_stock_alert=2,
+        is_active=True,
+    )
+    white_reserved_variant = ProductVariant(
+        sku="EAR-WHT",
+        options={"color": "White"},
+        price=Decimal("2500.00"),
+        stock=2,
+        track_stock=True,
+        low_stock_alert=2,
+        is_active=True,
+    )
+    untracked_variant = ProductVariant(
+        sku="EAR-PRO",
+        options={"color": "Titanium"},
+        price=Decimal("3000.00"),
+        stock=0,
+        track_stock=False,
+        low_stock_alert=2,
+        is_active=True,
+    )
+    inactive_variant = ProductVariant(
+        sku="EAR-OLD",
+        options={"color": "Red"},
+        price=Decimal("2500.00"),
+        stock=10,
+        track_stock=True,
+        low_stock_alert=2,
+        is_active=False,
+    )
+    product = Product(
+        name="Wireless Earbuds",
+        slug="wireless-earbuds",
+        category_id=category.id,
+        product_type="variable",
+        price=Decimal("2500.00"),
+        specs={},
+        free_delivery=True,
+        is_active=True,
+        variants=[
+            black_variant,
+            white_reserved_variant,
+            untracked_variant,
+            inactive_variant,
+        ],
+    )
+    db_session.add(product)
+    await db_session.flush()
+
+    # Add images out of position order to confirm position ASC, id ASC selection.
+    db_session.add_all(
+        [
+            ProductImage(
+                product_id=product.id,
+                url="https://images.example.test/earbuds-secondary.webp",
+                storage_key="products/earbuds-secondary.webp",
+                position=2,
+            ),
+            ProductImage(
+                product_id=product.id,
+                url="https://images.example.test/earbuds-primary.webp",
+                storage_key="products/earbuds-primary.webp",
+                position=0,
+            ),
+        ]
+    )
+
+    profile = CustomerProfile(phone="01722222222", name="Hold Customer")
+    db_session.add(profile)
+    await db_session.flush()
+    order = Order(
+        order_number="AT-TEST0002",
+        status="Pending",
+        customer_profile_id=profile.id,
+        name=profile.name,
+        phone=profile.phone,
+        district="Dhaka",
+        thana="Gulshan",
+        address="5 Example Road",
+        offers_opt_in=False,
+        subtotal=Decimal("0.00"),
+        discount=Decimal("0.00"),
+        delivery_charge=Decimal("0.00"),
+        delivery_reason="free",
+        total=Decimal("0.00"),
+        payment_method="cod",
+    )
+    db_session.add(order)
+    await db_session.flush()
+    db_session.add_all(
+        [
+            StockReservation(
+                order_id=order.id,
+                product_id=product.id,
+                variant_id=black_variant.id,
+                phone=profile.phone,
+                qty=1,
+                expires_at=utc_now() + timedelta(hours=1),
+            ),
+            StockReservation(
+                order_id=order.id,
+                product_id=product.id,
+                variant_id=white_reserved_variant.id,
+                phone=profile.phone,
+                qty=2,
+                expires_at=utc_now() + timedelta(hours=1),
+            ),
+        ]
+    )
+    await db_session.commit()
+
+    response = await client.post(
+        "/api/v1/cart/validate",
+        json={
+            "delivery_zone": "dhaka",
+            "items": [{"variant_id": black_variant.id, "quantity": 1}],
+        },
+    )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["items"]) == 1
+    item = body["items"][0]
+    assert item["image_url"] == "https://images.example.test/earbuds-primary.webp"
+    assert item["available_stock"] == 4
+    assert item["available_variants"] == [
+        {
+            "variant_id": black_variant.id,
+            "sku": "EAR-BLK",
+            "options": {"color": "Black"},
+            "in_stock": True,
+            "available_stock": 4,
+        },
+        {
+            "variant_id": white_reserved_variant.id,
+            "sku": "EAR-WHT",
+            "options": {"color": "White"},
+            "in_stock": False,
+            "available_stock": 0,
+        },
+        {
+            "variant_id": untracked_variant.id,
+            "sku": "EAR-PRO",
+            "options": {"color": "Titanium"},
+            "in_stock": True,
+            "available_stock": None,
+        },
+    ]

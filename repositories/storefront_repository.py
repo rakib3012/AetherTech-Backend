@@ -39,12 +39,33 @@ async def get_active_cart_variants(
     scalars = await db.scalars(
         select(ProductVariant)
         .join(Product, Product.id == ProductVariant.product_id)
-        .options(selectinload(ProductVariant.product))
+        .options(
+            selectinload(ProductVariant.product).selectinload(Product.images),
+        )
         .where(
             ProductVariant.id.in_(set(variant_ids)),
             ProductVariant.is_active.is_(True),
             Product.is_active.is_(True),
             Product.deleted_at.is_(None),
+        )
+        .order_by(ProductVariant.id.asc())
+    )
+    return list(scalars.all())
+
+
+async def get_active_variants_by_product_ids(
+    db: AsyncSession,
+    product_ids: Sequence[int],
+) -> list[ProductVariant]:
+    """Batch-load all active variants for the given product IDs ordered by id ASC."""
+    unique_product_ids = sorted(set(product_ids))
+    if not unique_product_ids:
+        return []
+    scalars = await db.scalars(
+        select(ProductVariant)
+        .where(
+            ProductVariant.product_id.in_(unique_product_ids),
+            ProductVariant.is_active.is_(True),
         )
         .order_by(ProductVariant.id.asc())
     )

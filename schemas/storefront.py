@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -79,6 +79,16 @@ class CartValidateRequest(BaseModel):
         return cleaned or None
 
 
+class CartVariantOption(BaseModel):
+    """Selectable sibling variant option for in-cart variant switching."""
+
+    variant_id: int
+    sku: str
+    options: dict[str, Any]
+    in_stock: bool
+    available_stock: int | None = None
+
+
 class CartValidatedItem(BaseModel):
     """One validated cart line with authoritative server pricing."""
 
@@ -94,6 +104,8 @@ class CartValidatedItem(BaseModel):
     line_discount: Decimal
     line_total: Decimal
     available_stock: int | None
+    image_url: str | None = None
+    available_variants: list[CartVariantOption] = Field(default_factory=list)
 
 
 class CartValidateResponse(BaseModel):

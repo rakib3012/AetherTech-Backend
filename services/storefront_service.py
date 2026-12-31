@@ -22,6 +22,7 @@ from schemas.storefront import (
     CartValidatedItem,
     CartValidateRequest,
     CartValidateResponse,
+    CartVariantOption,
     ProductFeedItem,
     ProductFeedResponse,
     PublicProductDetailResponse,
@@ -159,8 +160,26 @@ async def validate_cart(
             field_errors={"items": "Remove unavailable products and try again."},
         )
 
-    tracked_ids = [variant.id for variant in variants if variant.track_stock]
-    available_by_variant = await get_available_stock_map(db, tracked_ids)
+    product_ids = sorted({variant.product_id for variant in variants})
+    sibling_variants = await storefront_repository.get_active_variants_by_product_ids(
+        db,
+        product_ids,
+    )
+    variants_by_product: dict[int, list[ProductVariant]] = {}
+    for sibling in sibling_variants:
+        variants_by_product.setdefault(sibling.product_id, []).append(sibling)
+
+    tracked_ids = sorted(
+        {
+            item_variant.id
+            for item_variant in (*variants, *sibling_variants)
+            if item_variant.track_stock
+        }
+    )
+    reserved_by_variant = await inventory_repository.get_active_reserved_qty_map(
+        db,
+        tracked_ids,
+    )
     requested_by_id = {item.variant_id: item.quantity for item in payload.items}
 
     response_items: list[CartValidatedItem] = []
@@ -173,7 +192,11 @@ async def validate_cart(
         variant = variant_by_id[variant_id]
         product: Product = variant.product
         quantity = requested_by_id[variant_id]
-        available = available_by_variant.get(variant_id) if variant.track_stock else None
+        available = (
+            max(0, variant.stock - reserved_by_variant.get(variant.id, 0))
+            if variant.track_stock
+            else None
+        )
         if available is not None and quantity > available:
             raise ValidationDomainError(
                 "Requested quantity exceeds available stock.",
@@ -196,6 +219,29 @@ async def validate_cart(
         discount += line_discount
         if not product.always_charge_delivery:
             qualifying_subtotal += line_total
+
+        image_url = product.images[0].url if product.images else None
+        available_variants: list[CartVariantOption] = []
+        for sibling in variants_by_product.get(product.id, []):
+            if sibling.track_stock:
+                tracked_available = max(
+                    0, sibling.stock - reserved_by_variant.get(sibling.id, 0)
+                )
+                sibling_available: int | None = tracked_available
+                sibling_in_stock = tracked_available > 0
+            else:
+                sibling_available = None
+                sibling_in_stock = True
+            available_variants.append(
+                CartVariantOption(
+                    variant_id=sibling.id,
+                    sku=sibling.sku,
+                    options=dict(sibling.options),
+                    in_stock=sibling_in_stock,
+                    available_stock=sibling_available,
+                )
+            )
+
         response_items.append(
             CartValidatedItem(
                 variant_id=variant.id,
@@ -210,6 +256,8 @@ async def validate_cart(
                 line_discount=line_discount,
                 line_total=line_total,
                 available_stock=available,
+                image_url=image_url,
+                available_variants=available_variants,
             )
         )
 
