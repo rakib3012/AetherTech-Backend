@@ -23,6 +23,7 @@ from api.v1.endpoints import (
     auth,
     brands,
     cart,
+    catalog,
     categories,
     cms,
     collections,
@@ -42,6 +43,7 @@ api_router.include_router(brands.router)
 api_router.include_router(attributes.router)
 api_router.include_router(collections.router)
 api_router.include_router(products.router)
+api_router.include_router(catalog.router)
 api_router.include_router(cart.router)
 api_router.include_router(orders.router)
 api_router.include_router(incomplete_orders.router)

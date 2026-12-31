@@ -49,3 +49,23 @@ async def get_active_cart_variants(
         .order_by(ProductVariant.id.asc())
     )
     return list(scalars.all())
+
+
+async def list_active_feed_products(db: AsyncSession) -> list[Product]:
+    """Load all active, non-deleted products with active variants, brand, category, and images."""
+    scalars = await db.scalars(
+        select(Product)
+        .options(
+            selectinload(Product.category),
+            selectinload(Product.brand),
+            selectinload(Product.images),
+            selectinload(Product.variants.and_(ProductVariant.is_active.is_(True))),
+        )
+        .where(
+            Product.is_active.is_(True),
+            Product.deleted_at.is_(None),
+        )
+        .order_by(Product.id.asc())
+        .execution_options(populate_existing=True)
+    )
+    return list(scalars.all())

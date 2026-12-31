@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 _BASIC_EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 _META_PIXEL_ID_RE = re.compile(r"^\d{5,30}$")
+_GA4_MEASUREMENT_ID_RE = re.compile(r"^G-[A-Z0-9]{4,20}$")
 
 
 class PublicSettingsResponse(BaseModel):
@@ -26,6 +27,8 @@ class PublicSettingsResponse(BaseModel):
     free_delivery_threshold: Decimal
     incomplete_order_throttle_seconds: int = 10
     meta_pixel_id: str = ""
+    ga4_measurement_id: str = ""
+    google_site_verification: str = ""
 
 
 class AdminSettingsResponse(PublicSettingsResponse):
@@ -80,6 +83,8 @@ class AdminSettingsUpdateRequest(BaseModel):
     meta_pixel_id: str | None = Field(default=None, max_length=30)
     meta_capi_enabled: bool | None = None
     meta_test_event_code: str | None = Field(default=None, max_length=64)
+    ga4_measurement_id: str | None = Field(default=None, max_length=32)
+    google_site_verification: str | None = Field(default=None, max_length=128)
 
     @field_validator(
         "announcement_bar_text",
@@ -103,6 +108,31 @@ class AdminSettingsUpdateRequest(BaseModel):
         cleaned = value.strip()
         if cleaned and not _META_PIXEL_ID_RE.match(cleaned):
             raise ValueError("Meta Pixel ID must be 5 to 30 digits or left blank.")
+        return cleaned
+
+    @field_validator("ga4_measurement_id")
+    @classmethod
+    def _validate_ga4_measurement_id(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip().upper()
+        if cleaned and not _GA4_MEASUREMENT_ID_RE.match(cleaned):
+            raise ValueError(
+                "GA4 Measurement ID must match G-XXXXXXXXXX (4 to 20 alphanumeric characters) "
+                "or be left blank."
+            )
+        return cleaned
+
+    @field_validator("google_site_verification")
+    @classmethod
+    def _validate_google_site_verification(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if any(ch in cleaned for ch in ("<", ">", '"', "'")):
+            raise ValueError(
+                "Google Site Verification token cannot contain HTML or quote characters."
+            )
         return cleaned
 
     @field_validator("contact_email")

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
@@ -109,3 +110,29 @@ class CartValidateResponse(BaseModel):
     free_delivery_threshold: Decimal
     qualifying_subtotal: Decimal
     amount_to_free_delivery: Decimal
+
+
+class ProductFeedItem(BaseModel):
+    """Single active product variant formatted for Google Merchant and Facebook feeds."""
+
+    sku: str
+    product_id: int
+    variant_id: int
+    product_slug: str
+    title: str
+    description: str
+    brand_name: str | None
+    category_name: str | None
+    image_url: str | None
+    price: Decimal
+    offer_price: Decimal | None
+    currency: str = "BDT"
+    availability: Literal["in_stock", "out_of_stock"]
+    available_stock: int
+
+
+class ProductFeedResponse(BaseModel):
+    """Public product feed payload for Merchant XML and Facebook CSV generation."""
+
+    items: list[ProductFeedItem]
+    generated_at: datetime

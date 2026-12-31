@@ -1,5 +1,6 @@
 """Public product detail and server-recomputed cart validation operations."""
 
+import re
 from decimal import Decimal
 from typing import Literal, cast
 
@@ -12,13 +13,17 @@ from core.constants import (
     SETTING_FREE_DELIVERY_THRESHOLD,
 )
 from core.exceptions import ConfigurationError, NotFoundError, ValidationDomainError
+from models.base import utc_now
 from models.product import Product
-from repositories import setting_repository, storefront_repository
+from models.product_variant import ProductVariant
+from repositories import inventory_repository, setting_repository, storefront_repository
 from schemas.product import ProductSeoSchema
 from schemas.storefront import (
     CartValidatedItem,
     CartValidateRequest,
     CartValidateResponse,
+    ProductFeedItem,
+    ProductFeedResponse,
     PublicProductDetailResponse,
     PublicProductImage,
     PublicProductVariant,
@@ -28,6 +33,26 @@ from services.inventory_service import get_available_stock_map
 
 MONEY_ZERO = Decimal("0.00")
 MONEY_QUANTUM = Decimal("0.01")
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _build_feed_title(product: Product, variant: ProductVariant) -> str:
+    if product.product_type == "variable" and variant.options:
+        option_values = [
+            str(val).strip()
+            for val in variant.options.values()
+            if val is not None and str(val).strip()
+        ]
+        if option_values:
+            return f"{product.name} - {' / '.join(option_values)}"
+    return product.name
+
+
+def _build_feed_description(product: Product, title: str) -> str:
+    raw = product.short_description or product.description or title
+    cleaned = _WHITESPACE_RE.sub(" ", _HTML_TAG_RE.sub(" ", raw)).strip()
+    return cleaned or title
 
 
 def _configured_decimal(value: object, *, key: str) -> Decimal:
@@ -252,3 +277,68 @@ async def validate_cart(
             MONEY_QUANTUM
         ),
     )
+
+
+async def get_public_product_feed(db: AsyncSession) -> ProductFeedResponse:
+    """Return active product variants with live price, offer price, and stock availability."""
+    products = await storefront_repository.list_active_feed_products(db)
+    tracked_variant_ids = [
+        variant.id
+        for product in products
+        for variant in product.variants
+        if variant.is_active and variant.track_stock
+    ]
+    reserved_by_variant = await inventory_repository.get_active_reserved_qty_map(
+        db,
+        tracked_variant_ids,
+    )
+
+    items: list[ProductFeedItem] = []
+    for product in products:
+        active_variants = [variant for variant in product.variants if variant.is_active]
+        if not active_variants:
+            continue
+        image_url = product.images[0].url if product.images else None
+        brand_name = product.brand.name if product.brand is not None else None
+        category_name = product.category.name if product.category is not None else None
+
+        for variant in active_variants:
+            title = _build_feed_title(product, variant)
+            description = _build_feed_description(product, title)
+            regular_price = variant.price.quantize(MONEY_QUANTUM)
+            offer_price: Decimal | None = None
+            if product.offer_price is not None:
+                candidate_offer = product.offer_price.quantize(MONEY_QUANTUM)
+                if candidate_offer < regular_price:
+                    offer_price = candidate_offer
+
+            if variant.track_stock:
+                reserved_qty = reserved_by_variant.get(variant.id, 0)
+                available_stock = max(0, variant.stock - reserved_qty)
+                availability: Literal["in_stock", "out_of_stock"] = (
+                    "in_stock" if available_stock > 0 else "out_of_stock"
+                )
+            else:
+                available_stock = max(0, variant.stock)
+                availability = "in_stock"
+
+            items.append(
+                ProductFeedItem(
+                    sku=variant.sku,
+                    product_id=product.id,
+                    variant_id=variant.id,
+                    product_slug=product.slug,
+                    title=title,
+                    description=description,
+                    brand_name=brand_name,
+                    category_name=category_name,
+                    image_url=image_url,
+                    price=regular_price,
+                    offer_price=offer_price,
+                    currency="BDT",
+                    availability=availability,
+                    available_stock=available_stock,
+                )
+            )
+
+    return ProductFeedResponse(items=items, generated_at=utc_now())

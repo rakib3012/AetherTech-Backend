@@ -19,6 +19,8 @@ from core.constants import (
     DEFAULT_CONTACT_WHATSAPP,
     DEFAULT_DUPLICATE_ORDER_WINDOW_HOURS,
     DEFAULT_FREE_DELIVERY_THRESHOLD,
+    DEFAULT_GA4_MEASUREMENT_ID,
+    DEFAULT_GOOGLE_SITE_VERIFICATION,
     DEFAULT_INCOMPLETE_ORDER_RETENTION_DAYS,
     DEFAULT_INCOMPLETE_ORDER_THROTTLE_SECONDS,
     DEFAULT_META_CAPI_ENABLED,
@@ -38,6 +40,8 @@ from core.constants import (
     SETTING_DELIVERY_RATE_OUTSIDE_DHAKA,
     SETTING_DUPLICATE_ORDER_WINDOW_HOURS,
     SETTING_FREE_DELIVERY_THRESHOLD,
+    SETTING_GA4_MEASUREMENT_ID,
+    SETTING_GOOGLE_SITE_VERIFICATION,
     SETTING_INCOMPLETE_ORDER_RETENTION_DAYS,
     SETTING_INCOMPLETE_ORDER_THROTTLE_SECONDS,
     SETTING_META_CAPI_ENABLED,
@@ -85,6 +89,8 @@ _ALL_SETTING_KEYS: tuple[str, ...] = (
     SETTING_META_PIXEL_ID,
     SETTING_META_CAPI_ENABLED,
     SETTING_META_TEST_EVENT_CODE,
+    SETTING_GA4_MEASUREMENT_ID,
+    SETTING_GOOGLE_SITE_VERIFICATION,
 )
 
 _FIELD_TO_SETTING_KEY: dict[str, str] = {
@@ -107,6 +113,8 @@ _FIELD_TO_SETTING_KEY: dict[str, str] = {
     "meta_pixel_id": SETTING_META_PIXEL_ID,
     "meta_capi_enabled": SETTING_META_CAPI_ENABLED,
     "meta_test_event_code": SETTING_META_TEST_EVENT_CODE,
+    "ga4_measurement_id": SETTING_GA4_MEASUREMENT_ID,
+    "google_site_verification": SETTING_GOOGLE_SITE_VERIFICATION,
 }
 
 _DECIMAL_FIELDS: frozenset[str] = frozenset(
@@ -256,6 +264,14 @@ async def _fetch_all_settings_from_db(db: AsyncSession) -> AdminSettingsResponse
             values.get(SETTING_META_TEST_EVENT_CODE),
             DEFAULT_META_TEST_EVENT_CODE,
         ),
+        ga4_measurement_id=_parse_str(
+            values.get(SETTING_GA4_MEASUREMENT_ID),
+            DEFAULT_GA4_MEASUREMENT_ID,
+        ),
+        google_site_verification=_parse_str(
+            values.get(SETTING_GOOGLE_SITE_VERIFICATION),
+            DEFAULT_GOOGLE_SITE_VERIFICATION,
+        ),
         meta_capi_token_configured=bool(get_settings().META_CAPI_ACCESS_TOKEN.strip()),
     )
 
@@ -303,6 +319,8 @@ async def get_public_settings(db: AsyncSession) -> PublicSettingsResponse:
         free_delivery_threshold=full.free_delivery_threshold,
         incomplete_order_throttle_seconds=full.incomplete_order_throttle_seconds,
         meta_pixel_id=full.meta_pixel_id,
+        ga4_measurement_id=full.ga4_measurement_id,
+        google_site_verification=full.google_site_verification,
     )
 
 
