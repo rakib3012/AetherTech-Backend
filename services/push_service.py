@@ -253,3 +253,75 @@ async def notify_admins_of_new_order(
             )
 
     return delivered
+
+
+async def notify_super_admins_of_backup_failure(
+    db: AsyncSession,
+    *,
+    error_message: str,
+    push_adapter: WebPushInterface | None,
+) -> int:
+    """Fail-open Web Push alert to subscribed active Super Admins when a backup fails."""
+    if push_adapter is None:
+        return 0
+
+    try:
+        subscriptions = await push_repository.list_active_super_admin_subscriptions(db)
+    except Exception as exc:
+        log_json_event(
+            logger,
+            "web_push.backup_alert_load_failed",
+            error_type=type(exc).__name__,
+        )
+        return 0
+
+    if not subscriptions:
+        return 0
+
+    short_error = error_message.strip()[:140] or "Off-server backup failed."
+    payload = WebPushPayload(
+        title="AetherTech Backup Failed",
+        body=short_error,
+        url="/admin/settings",
+        tag="backup-failed",
+    )
+
+    delivered = 0
+    expired_ids: list[int] = []
+
+    for sub in subscriptions:
+        sub_data = _to_subscription_data(sub)
+        if sub_data is None:
+            expired_ids.append(sub.id)
+            continue
+        try:
+            result = await push_adapter.send_notification(sub_data, payload)
+        except Exception as exc:
+            log_json_event(
+                logger,
+                "web_push.backup_alert_exception",
+                subscription_id=sub.id,
+                error_type=type(exc).__name__,
+            )
+            continue
+
+        if result.delivered:
+            delivered += 1
+        elif result.expired:
+            expired_ids.append(sub.id)
+
+    if expired_ids:
+        try:
+            await push_repository.delete_subscriptions_by_ids(db, expired_ids)
+            await db.flush()
+            await db.commit()
+        except Exception as exc:
+            await db.rollback()
+            log_json_event(
+                logger,
+                "web_push.backup_alert_cleanup_failed",
+                expired_count=len(expired_ids),
+                error_type=type(exc).__name__,
+            )
+
+    return delivered

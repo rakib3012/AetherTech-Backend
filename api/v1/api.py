@@ -4,6 +4,7 @@ from fastapi import APIRouter
 
 from api.v1.admin import attributes as admin_attributes
 from api.v1.admin import auth as admin_auth
+from api.v1.admin import backups as admin_backups
 from api.v1.admin import brands as admin_brands
 from api.v1.admin import categories as admin_categories
 from api.v1.admin import cms as admin_cms
@@ -68,3 +69,4 @@ api_router.include_router(admin_coupons.router)
 api_router.include_router(admin_cms.router)
 api_router.include_router(admin_dashboard.router)
 api_router.include_router(admin_settings.router)
+api_router.include_router(admin_backups.router)

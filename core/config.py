@@ -86,6 +86,14 @@ class Settings(BaseSettings):
     VAPID_SUBJECT: str = "mailto:admin@aethertech.local"
     WEB_PUSH_TIMEOUT_SECONDS: float = 5.0
 
+    BACKUP_ENDPOINT_URL: str = ""
+    BACKUP_REGION: str = "auto"
+    BACKUP_BUCKET: str = ""
+    BACKUP_ACCESS_KEY_ID: str = ""
+    BACKUP_SECRET_ACCESS_KEY: str = ""
+    BACKUP_PREFIX: str = "aethertech"
+    BACKUP_PG_DUMP_BIN: str = "pg_dump"
+
     @property
     def async_database_url(self) -> str:
         """Return an asyncpg-compatible database URL (or sqlite+aiosqlite for tests)."""

@@ -42,6 +42,8 @@ class AdminSettingsResponse(PublicSettingsResponse):
     meta_capi_enabled: bool = False
     meta_test_event_code: str = ""
     meta_capi_token_configured: bool = False
+    backup_daily_retention: int = 14
+    backup_weekly_retention: int = 8
 
 
 class AdminSettingsUpdateRequest(BaseModel):
@@ -85,6 +87,8 @@ class AdminSettingsUpdateRequest(BaseModel):
     meta_test_event_code: str | None = Field(default=None, max_length=64)
     ga4_measurement_id: str | None = Field(default=None, max_length=32)
     google_site_verification: str | None = Field(default=None, max_length=128)
+    backup_daily_retention: int | None = Field(default=None, ge=1, le=365)
+    backup_weekly_retention: int | None = Field(default=None, ge=1, le=104)
 
     @field_validator(
         "announcement_bar_text",
@@ -151,6 +155,8 @@ class AdminSettingsUpdateRequest(BaseModel):
         "duplicate_order_window_hours",
         "incomplete_order_throttle_seconds",
         "incomplete_order_retention_days",
+        "backup_daily_retention",
+        "backup_weekly_retention",
         mode="before",
     )
     @classmethod

@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as postgresql_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from core.constants import ROLE_SUPER_ADMIN
 from models.admin import AdminUser
 from models.base import utc_now
 from models.push_subscription import PushSubscription
@@ -166,6 +167,22 @@ async def list_all_active_admin_subscriptions(
         select(PushSubscription)
         .join(AdminUser, PushSubscription.admin_id == AdminUser.id)
         .where(AdminUser.is_active.is_(True))
+        .order_by(PushSubscription.id.asc())
+    )
+    return list(rows.all())
+
+
+async def list_active_super_admin_subscriptions(
+    db: AsyncSession,
+) -> list[PushSubscription]:
+    """List all push subscriptions belonging to active Super Admin users."""
+    rows = await db.scalars(
+        select(PushSubscription)
+        .join(AdminUser, PushSubscription.admin_id == AdminUser.id)
+        .where(
+            AdminUser.is_active.is_(True),
+            AdminUser.role == ROLE_SUPER_ADMIN,
+        )
         .order_by(PushSubscription.id.asc())
     )
     return list(rows.all())

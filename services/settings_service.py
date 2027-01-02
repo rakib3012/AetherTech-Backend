@@ -14,6 +14,8 @@ from core.constants import (
     DEFAULT_ANNOUNCEMENT_BAR_ENABLED,
     DEFAULT_ANNOUNCEMENT_BAR_TEXT,
     DEFAULT_AUTO_CONFIRM_LOW_RISK,
+    DEFAULT_BACKUP_DAILY_RETENTION,
+    DEFAULT_BACKUP_WEEKLY_RETENTION,
     DEFAULT_CONTACT_EMAIL,
     DEFAULT_CONTACT_PHONE,
     DEFAULT_CONTACT_WHATSAPP,
@@ -33,6 +35,8 @@ from core.constants import (
     SETTING_ANNOUNCEMENT_BAR_ENABLED,
     SETTING_ANNOUNCEMENT_BAR_TEXT,
     SETTING_AUTO_CONFIRM_LOW_RISK,
+    SETTING_BACKUP_DAILY_RETENTION,
+    SETTING_BACKUP_WEEKLY_RETENTION,
     SETTING_CONTACT_EMAIL,
     SETTING_CONTACT_PHONE,
     SETTING_CONTACT_WHATSAPP,
@@ -91,6 +95,8 @@ _ALL_SETTING_KEYS: tuple[str, ...] = (
     SETTING_META_TEST_EVENT_CODE,
     SETTING_GA4_MEASUREMENT_ID,
     SETTING_GOOGLE_SITE_VERIFICATION,
+    SETTING_BACKUP_DAILY_RETENTION,
+    SETTING_BACKUP_WEEKLY_RETENTION,
 )
 
 _FIELD_TO_SETTING_KEY: dict[str, str] = {
@@ -115,6 +121,8 @@ _FIELD_TO_SETTING_KEY: dict[str, str] = {
     "meta_test_event_code": SETTING_META_TEST_EVENT_CODE,
     "ga4_measurement_id": SETTING_GA4_MEASUREMENT_ID,
     "google_site_verification": SETTING_GOOGLE_SITE_VERIFICATION,
+    "backup_daily_retention": SETTING_BACKUP_DAILY_RETENTION,
+    "backup_weekly_retention": SETTING_BACKUP_WEEKLY_RETENTION,
 }
 
 _DECIMAL_FIELDS: frozenset[str] = frozenset(
@@ -273,6 +281,14 @@ async def _fetch_all_settings_from_db(db: AsyncSession) -> AdminSettingsResponse
             DEFAULT_GOOGLE_SITE_VERIFICATION,
         ),
         meta_capi_token_configured=bool(get_settings().META_CAPI_ACCESS_TOKEN.strip()),
+        backup_daily_retention=_parse_int(
+            values.get(SETTING_BACKUP_DAILY_RETENTION),
+            DEFAULT_BACKUP_DAILY_RETENTION,
+        ),
+        backup_weekly_retention=_parse_int(
+            values.get(SETTING_BACKUP_WEEKLY_RETENTION),
+            DEFAULT_BACKUP_WEEKLY_RETENTION,
+        ),
     )
 
 
