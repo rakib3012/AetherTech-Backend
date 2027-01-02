@@ -23,6 +23,7 @@ from core.constants import (
 from core.exceptions import ConflictError, NotFoundError, ValidationDomainError
 from integrations.fraud_provider import FraudProvider
 from integrations.meta_capi import MetaCapiInterface, MetaPurchaseEventInput
+from integrations.web_push import WebPushInterface
 from models.coupon import Coupon
 from models.order import Order
 from models.order_history import OrderStatusHistory
@@ -51,6 +52,7 @@ from services.inventory_service import (
     confirm_deduct_stock_for_order,
     reserve_stock_for_order,
 )
+from services.push_service import notify_admins_of_new_order
 from services.risk_service import (
     assess_and_store_order_risk,
     fetch_fraud_check_with_db_cache,
@@ -278,6 +280,7 @@ async def create_public_order(
     user_agent: str | None = None,
     fraud_provider: FraudProvider | None = None,
     meta_capi_adapter: MetaCapiInterface | None = None,
+    push_adapter: WebPushInterface | None = None,
     event_source_url: str | None = None,
 ) -> OrderCreateResponse:
     """Create a guest COD order atomically and retain its first response for replay."""
@@ -662,5 +665,20 @@ async def create_public_order(
                 order_number=order.order_number,
                 error_type=type(exc).__name__,
             )
+
+    # Fail-open post-commit admin Web Push alert (never blocks or rolls back checkout).
+    if (
+        push_adapter is not None
+        and not is_blacklisted
+        and order.status != _ORDER_STATUS_FAKE
+    ):
+        await notify_admins_of_new_order(
+            db,
+            order_id=order.id,
+            order_number=order.order_number,
+            customer_name=order.name,
+            total=order.total,
+            push_adapter=push_adapter,
+        )
 
     return response

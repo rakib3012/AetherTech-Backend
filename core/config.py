@@ -81,6 +81,11 @@ class Settings(BaseSettings):
     META_CAPI_API_VERSION: str = "v21.0"
     META_CAPI_TIMEOUT_SECONDS: float = 5.0
 
+    VAPID_PUBLIC_KEY: str = ""
+    VAPID_PRIVATE_KEY: str = ""
+    VAPID_SUBJECT: str = "mailto:admin@aethertech.local"
+    WEB_PUSH_TIMEOUT_SECONDS: float = 5.0
+
     @property
     def async_database_url(self) -> str:
         """Return an asyncpg-compatible database URL (or sqlite+aiosqlite for tests)."""

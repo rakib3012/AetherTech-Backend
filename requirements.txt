@@ -24,6 +24,7 @@ pydantic_core==2.50.5
 PyJWT==2.15.1
 pytest==9.2.0
 python-multipart==0.0.34
+pywebpush==2.5.0
 ruff==0.17.6
 SQLAlchemy==2.1.9
 starlette==1.10.0

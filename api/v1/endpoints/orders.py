@@ -17,6 +17,7 @@ from core.database import get_db
 from core.security import rate_limiter
 from integrations.fraud_provider import FraudProvider, get_fraud_provider_dependency
 from integrations.meta_capi import MetaCapiInterface, get_meta_capi_dependency
+from integrations.web_push import WebPushInterface, get_web_push_dependency
 from schemas.order import OrderCreateRequest, OrderCreateResponse, OrderTrackingResponse
 from services.auth_service import CustomerSessionContext
 from services.order_service import create_public_order, track_public_order
@@ -38,6 +39,7 @@ async def create_order(
     customer: Annotated[CustomerSessionContext | None, Depends(get_optional_current_customer)],
     fraud_provider: Annotated[FraudProvider, Depends(get_fraud_provider_dependency)],
     meta_capi_adapter: Annotated[MetaCapiInterface | None, Depends(get_meta_capi_dependency)],
+    push_adapter: Annotated[WebPushInterface | None, Depends(get_web_push_dependency)],
 ) -> OrderCreateResponse:
     """Create a COD order with server-owned totals and idempotent replay."""
     client_ip = get_client_ip(request, trust_proxy_headers=settings.TRUST_PROXY_HEADERS)
@@ -55,6 +57,7 @@ async def create_order(
         user_agent=request.headers.get("user-agent"),
         fraud_provider=fraud_provider,
         meta_capi_adapter=meta_capi_adapter,
+        push_adapter=push_adapter,
         event_source_url=request.headers.get("referer"),
     )
 

@@ -33,6 +33,7 @@ from models.permission import Permission
 from models.product import Product
 from models.product_image import ProductImage
 from models.product_variant import ProductVariant
+from models.push_subscription import PushSubscription
 from models.review import Review
 from models.risk_assessment import RiskAssessment
 from models.role_permission import RolePermission
@@ -77,6 +78,7 @@ __all__ = [
     "Product",
     "ProductImage",
     "ProductVariant",
+    "PushSubscription",
     "Review",
     "RiskAssessment",
     "Role",
